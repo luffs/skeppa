@@ -136,3 +136,20 @@ test('the route: the checkout for the owner, 404 for anyone else, 409 mid-deploy
   expect((await busy.json()).error).toMatch(/deploy is under way/)
   finish()
 })
+
+// A sync fetched the branch head, so that is the head: a branch whose pushes
+// never reach this panel (an agent's own panel, a git URL) would otherwise
+// read "commits ahead" after every deploy until Check remote.
+test('a sync records the head it fetched, unless a push moved it meanwhile', async () => {
+  const { db, runner, liveState, projectId } = setup()
+  const headOf = () => db.query('SELECT head_sha, head_message FROM projects WHERE id = ?').get(projectId)
+  db.query("UPDATE projects SET head_sha = 'old', head_message = 'an old push' WHERE id = ?").run(projectId)
+  const fetched = await runner.clone(projectId)
+  expect(headOf()).toEqual({ head_sha: fetched.sha, head_message: 'first commit' })
+  expect(liveState.projects[projectId].headCommit).toMatchObject({ sha: fetched.sha, message: 'first commit' })
+  expect(liveState.projects[projectId].headCommit.pushedAt).toMatch(/^\d{4}-\d\d-\d\dT/)
+
+  // a push recorded while git ran is newer than the fetch: it stands
+  runner._noteHead(projectId, 'what it was before', { sha: 'fetched', message: 'm', committedAt: '' })
+  expect(headOf().head_sha).toBe(fetched.sha)
+})

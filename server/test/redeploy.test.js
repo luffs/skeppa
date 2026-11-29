@@ -44,7 +44,7 @@ afterAll(() => rmSync(tmp, { recursive: true, force: true }))
 test('a pinned sync checks out the earlier commit, not the branch head', async () => {
   const dir = join(mkdtempSync(join(tmp, 'w-')), 'source')
   const head = await syncRepo({ dir, gitUrl: origin, branch: 'main', sha: first })
-  expect(head).toEqual({ sha: first, message: 'first' })
+  expect(head).toMatchObject({ sha: first, message: 'first' })
   expect(readFileSync(join(dir, 'app.txt'), 'utf8').trim()).toBe('v1') // autocrlf may add a \r
   // and the next ordinary sync goes back to the head
   expect((await syncRepo({ dir, gitUrl: origin, branch: 'main' })).sha).toBe(second)

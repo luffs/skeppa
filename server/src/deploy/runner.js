@@ -249,6 +249,7 @@ export class DeployRunner {
     if (!project) throw new Error(`project ${projectId} not found`)
     return this._hold(project.id, CLONING, 'a deploy is under way — it checks the code out itself', async () => {
       const token = project.git_url ? null : await this.github.getInstallationToken(project.repo_full_name)
+      const before = this._recordedHead(project.id)
       const head = await syncRepo({
         dir: projectDirs(this.config, project).source,
         repoFullName: project.repo_full_name,
@@ -257,6 +258,7 @@ export class DeployRunner {
         token,
       })
       this._live(project.id).checkedOut = true
+      this._noteHead(project.id, before, head)
       this.poller?.diskChanged()
       return head
     })
@@ -280,6 +282,25 @@ export class DeployRunner {
       this.poller?.expectRestart(project.id)
       return result
     })
+  }
+
+  // The branch head as last recorded (a push, Check remote, or a sync).
+  _recordedHead(projectId) {
+    return this.db.query('SELECT head_sha FROM projects WHERE id = ?').get(projectId)?.head_sha ?? null
+  }
+
+  // A sync of the branch fetched its head, so that is the head now: a deploy
+  // or clone of a branch the pushes never reached here (no webhook, a git
+  // URL, an agent whose master did not forward it) would otherwise leave the
+  // old head recorded and the project reading "commits ahead" until Check
+  // remote. Unless the head moved while git ran — a push came in meanwhile,
+  // and whatever it said is newer than anything the fetch can claim.
+  _noteHead(projectId, before, { sha, message, committedAt }) {
+    if (!sha || this._recordedHead(projectId) !== before || before === sha) return
+    const pushedAt = committedAt || new Date().toISOString()
+    this.db.query('UPDATE projects SET head_sha = ?, head_message = ?, head_pushed_at = ? WHERE id = ?')
+      .run(sha, message ?? '', pushedAt, projectId)
+    this._live(projectId).headCommit = { sha, message: message ?? '', pushedAt }
   }
 
   // Runs `fn` with the project's queue held by `marker` instead of a
@@ -312,7 +333,8 @@ export class DeployRunner {
     ).get(deploymentId)?.commit_sha ?? null
     log.line(`▸ syncing ${project.git_url || project.repo_full_name} @ ${project.branch}`)
     if (pinned) log.line(`▸ redeploying an earlier commit, ${pinned.slice(0, 7)} — the branch head stays undeployed`)
-    const { sha, message } = await syncRepo({
+    const before = this._recordedHead(project.id)
+    const { sha, message, committedAt } = await syncRepo({
       sha: pinned,
       dir: dirs.source,
       repoFullName: project.repo_full_name,
@@ -323,6 +345,7 @@ export class DeployRunner {
     })
     log.line(`▸ checked out ${sha.slice(0, 7)} — ${message}`)
     this._live(project.id).checkedOut = true
+    if (!pinned) this._noteHead(project.id, before, { sha, message, committedAt })
     this.db.query('UPDATE deployments SET commit_sha = ?, commit_message = COALESCE(commit_message, ?) WHERE id = ?')
       .run(sha, message, deploymentId)
     // The sha is what the log entry shows for a running deploy.

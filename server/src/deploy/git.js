@@ -59,7 +59,8 @@ export async function syncRepo({ dir, repoFullName, branch, token, gitUrl = null
 
   const head = (await git(['rev-parse', 'HEAD'], dir)).trim()
   const message = (await git(['log', '-1', '--pretty=%s'], dir)).trim()
-  return { sha: head, message }
+  const committedAt = (await git(['log', '-1', '--pretty=%cI'], dir)).trim()
+  return { sha: head, message, committedAt }
 }
 
 // The sha a branch points at on a remote, without cloning — the manual
