@@ -131,7 +131,17 @@
           cached; everything else goes to the app. ⚠ The app's own login does not guard those files.<template v-if="existing">
           On from the next deploy; off at once.</template>
         </p>
-        <PublishDirField v-if="form.gate_files" :model-value="form.publish_dir" :errors="shown" @update:model-value="set('publish_dir', $event)" />
+        <template v-if="form.gate_files">
+          <PublishDirField :model-value="form.publish_dir" :errors="shown" @update:model-value="set('publish_dir', $event)" />
+          <label class="check-label">
+            <input type="checkbox" :checked="form.spa_fallback" @change="set('spa_fallback', $event.target.checked)" />
+            Single-page app — a page the app does not know gets <span class="mono">index.html</span>
+          </label>
+          <p class="hint">
+            For client-side routers: a reload on <span class="mono">/tickets</span> loads the app instead of a 404.
+            The app answers first; only its 404 to a page load (a browser asking for HTML) is replaced, so API calls keep theirs.
+          </p>
+        </template>
       </template>
     </CollapseSection>
 

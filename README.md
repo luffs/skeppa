@@ -375,7 +375,11 @@ published exactly like a static site's, before the app is restarted, and a `GET`
 for a file that is in the snapshot — `/` and `index.html`, `/assets/…`, `favicon.ico` — is
 answered by the gate, compressed and cached as above. Everything else, every other method
 included, goes to the app as before: the API, server routes, and the app's own fallback for
-client-side routes. Until the first deploy with the option there is no snapshot, nothing
+client-side routes. An app that has no such fallback (its server is only an API) can tick
+**Single-page app** under it: a page load the app answers with a 404 — a reload on
+`/tickets` — then gets the build's `index.html`. The app is still asked first, so its own
+pages and redirects stand, and an API call keeps its 404 (only a browser asking for HTML
+is given the page). Until the first deploy with the option there is no snapshot, nothing
 matches, and the app answers everything. Switched off, the app gets everything back at
 once and the next deploy removes the snapshot.
 

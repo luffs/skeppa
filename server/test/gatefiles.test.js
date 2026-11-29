@@ -196,3 +196,28 @@ test('a deploy publishes the build before the app is touched, keeps it, and a mi
   expect(fourth.log).not.toContain('publishing')
   expect(existsSync(publicDir)).toBe(false)
 }, 60_000)
+
+test('the SPA fallback on a gate_files app: the app answers a page load first, and only its 404 becomes index.html', async () => {
+  const { config, post, patch, applied, routeFor } = setup()
+  const created = await (await post(1, { ...APP, gate_files: true, spa_fallback: true })).json()
+  const root = staticRoot(config, 'shop')
+  const [dirIndex, file, pageLoad, app] = routeFor('shop.apps.example.com').handle[0].routes
+  expect(dirIndex.match[0].path).toEqual(['*/']) // files still come first
+  expect(file.match[0].file.try_files).toEqual(['{http.request.uri.path}'])
+  // a browser loading a page — never a fetch (Accept */*), never a POST
+  expect(pageLoad.match).toEqual([{ method: ['GET', 'HEAD'], header: { Accept: ['*text/html*'] } }])
+  expect(pageLoad.terminal).toBe(true)
+  const [proxy] = pageLoad.handle
+  expect(proxy).toMatchObject({ handler: 'reverse_proxy', upstreams: [{ dial: 'localhost:4321' }] })
+  const [onMissing] = proxy.handle_response
+  expect(onMissing.match).toEqual({ status_code: [404] }) // whatever else the app says stands
+  expect(onMissing.routes[0].handle).toEqual([{ handler: 'rewrite', uri: '/index.html' }])
+  expect(onMissing.routes[1].handle[0].routes.at(-1).handle[0]).toEqual({ handler: 'file_server', root })
+  expect(app).toEqual({ handle: [{ handler: 'reverse_proxy', upstreams: [{ dial: 'localhost:4321' }] }] })
+
+  // off: the routes are as without it, and switching it is applied to the gate at once
+  applied.length = 0
+  expect((await patch(1, created.id, { spa_fallback: false })).status).toBe(200)
+  expect(applied.length).toBe(1)
+  expect(routeFor('shop.apps.example.com').handle[0].routes).toHaveLength(3)
+})

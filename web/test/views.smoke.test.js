@@ -2080,6 +2080,10 @@ test('a container app can let the gate serve its build, which asks for a publish
       await box.find('input').setValue(true)
       expect(wrapper.vm.form.gate_files).toBe(true)
       expect(publishField()).toBe(true)
+      // with the files comes the SPA fallback — the app is asked first, only its 404 replaced
+      const spa = wrapper.findAll('label.check-label').find(l => l.text().includes('a page the app does not know'))
+      await spa.find('input').setValue(true)
+      expect(wrapper.vm.form.spa_fallback).toBe(true)
       wrapper.vm.form.subdomain = 'shop'
       wrapper.vm.form.port = '4321'
       await settle()

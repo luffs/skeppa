@@ -107,8 +107,29 @@ function staticHandlers(root, spaFallback) {
 // The file matcher counts a try_files entry ending in / as a directory and
 // any other as a file, hence the two routes. With no snapshot (not
 // deployed with the option yet) nothing matches and this is a plain proxy.
-function gateFilesHandlers(root, port) {
+//
+// With the SPA fallback on, a page load — a GET/HEAD that accepts text/html —
+// the app answers with a 404 gets the build's index.html instead, so a reload
+// on a client-side route like /tickets loads the app. The app still answers
+// first: whatever it serves (a login link's redirect, its own pages) stands,
+// and an API call (fetch accepts */*, not text/html) keeps its 404. Paths are
+// never guessed at, so no app prefix has to be configured.
+function gateFilesHandlers(root, port, spaFallback = false) {
   const read = { method: ['GET', 'HEAD'] }
+  const pageLoad = spaFallback ? [{
+    match: [{ ...read, header: { Accept: ['*text/html*'] } }],
+    handle: [{
+      ...proxyTo(port),
+      handle_response: [{
+        match: { status_code: [404] },
+        routes: [
+          { handle: [{ handler: 'rewrite', uri: '/index.html' }] },
+          { handle: [{ handler: 'subroute', routes: fileRoutes(root) }] },
+        ],
+      }],
+    }],
+    terminal: true,
+  }] : []
   return [{
     handler: 'subroute',
     routes: [
@@ -122,6 +143,7 @@ function gateFilesHandlers(root, port) {
         handle: [{ handler: 'subroute', routes: fileRoutes(root) }],
         terminal: true,
       },
+      ...pageLoad,
       { handle: [proxyTo(port)] },
     ],
   }]
@@ -160,7 +182,7 @@ export function buildCaddyConfig(db, config = {}, { trustLoopback = true } = {})
     handle: p.runtime === 'static'
       ? staticHandlers(staticRoot(config, p.slug), Boolean(p.spa_fallback))
       : p.gate_files
-        ? gateFilesHandlers(staticRoot(config, p.slug), p.port)
+        ? gateFilesHandlers(staticRoot(config, p.slug), p.port, Boolean(p.spa_fallback))
         : [proxyTo(p.port)],
   }))
   // Unmatched hosts get an explicit 404 instead of caddy's empty default.
