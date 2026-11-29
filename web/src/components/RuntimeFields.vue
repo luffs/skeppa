@@ -17,9 +17,9 @@
       <PublishDirField :model-value="publishDir" :errors="errors" @update:model-value="$emit('update:publishDir', $event)" />
       <label class="check-label">
         <input type="checkbox" :checked="spaFallback" @change="$emit('update:spaFallback', $event.target.checked)" />
-        Single-page app — answer unknown paths with <span class="mono">index.html</span>
+        <span><b>Single-page app</b> <span class="check-sub">— unknown pages get <span class="mono">index.html</span></span></span>
       </label>
-      <p class="hint">For client-side routers: a reload on <span class="mono">/about</span> loads the app instead of a 404.</p>
+      <p class="hint">So a reload on <span class="mono">/about</span> works.</p>
     </template>
 
     <template v-else>

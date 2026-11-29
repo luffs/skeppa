@@ -127,21 +127,19 @@
           Let the harbor gate serve the build's files
         </label>
         <p class="hint">
-          A <span class="mono">GET</span> for a file in the publish directory is answered by the gate, compressed and
-          cached; everything else goes to the app. ⚠ The app's own login does not guard those files.<template v-if="existing">
-          On from the next deploy; off at once.</template>
+          Files in the build are answered by the gate, compressed and cached; everything else goes to the app.<template v-if="existing">
+          Takes effect on the next deploy.</template>
         </p>
-        <template v-if="form.gate_files">
+        <!-- What only applies with the files on, set in under them. -->
+        <div v-if="form.gate_files" class="nested-options">
+          <p class="hint warn">⚠ Anyone can fetch these files — the app's login doesn't apply.</p>
           <PublishDirField :model-value="form.publish_dir" :errors="shown" @update:model-value="set('publish_dir', $event)" />
           <label class="check-label">
             <input type="checkbox" :checked="form.spa_fallback" @change="set('spa_fallback', $event.target.checked)" />
-            Single-page app — a page the app does not know gets <span class="mono">index.html</span>
+            <span><b>Single-page app</b> <span class="check-sub">— unknown pages get <span class="mono">index.html</span></span></span>
           </label>
-          <p class="hint">
-            For client-side routers: a reload on <span class="mono">/tickets</span> loads the app instead of a 404.
-            The app answers first; only its 404 to a page load (a browser asking for HTML) is replaced, so API calls keep theirs.
-          </p>
-        </template>
+          <p class="hint">So a reload on <span class="mono">/about</span> works. API calls still get their 404.</p>
+        </div>
       </template>
     </CollapseSection>
 

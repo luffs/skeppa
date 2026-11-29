@@ -345,6 +345,21 @@ label .soft { font-weight: 400; text-transform: none; letter-spacing: 0; }
   cursor: pointer;
 }
 .check-label input[type='checkbox'] { width: auto; margin: 0; accent-color: var(--ink); }
+/* The quieter rest of a checkbox's label, after its bold name. */
+.check-sub { color: var(--dim); }
+/* Options that only apply while the checkbox above them is on. */
+.nested-options { margin: 10px 0 0 6px; padding: 2px 0 2px 16px; border-left: 2px solid var(--line); }
+.nested-options > .check-label { margin-top: 16px; }
+.hint.warn { color: var(--amber); }
+/* A field with a fixed part after it, such as the domain a subdomain goes in front of. */
+.input-affix { display: flex; align-items: stretch; min-width: 0; }
+.input-affix > input { flex: 1 1 4rem; min-width: 3.5rem; border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.input-affix-tail {
+  display: flex; align-items: center; flex: 0 1 auto; min-width: 0; padding: 0 10px;
+  border: 1px solid var(--field-border); border-left: 0; border-radius: 0 7px 7px 0;
+  background: var(--gray-tint); color: var(--dim);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 
 input, textarea, select {
   width: 100%;

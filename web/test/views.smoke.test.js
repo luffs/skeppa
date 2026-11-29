@@ -1971,14 +1971,11 @@ test('the new-project form offers its suggestions as one-click values', async ()
       expect(offers().length).toBe(0)
 
       // clearing a field brings its offer back; a static site has no start command
-      // to offer, but offers where builds usually put a site instead of dist
+      // to offer, and no guesses at where its build goes (a deploy names what it found)
       await wrapper.find('textarea').setValue('')
       wrapper.vm.form.runtime = 'static'
       await settle()
-      expect(offers().map(b => b.text().replace(/\s+/g, ' '))).toEqual(['Use web/dist', 'Use client/dist', 'Use bun install && bun run build'])
-      await offers()[0].trigger('click')
-      expect(wrapper.vm.form.publish_dir).toBe('web/dist')
-      expect(offers().map(b => b.text().replace(/\s+/g, ' ')).slice(0, 2)).toEqual(['Use dist', 'Use client/dist'])
+      expect(offers().map(b => b.text().replace(/\s+/g, ' '))).toEqual(['Use bun install && bun run build'])
     },
   })
   expect(problems.join(' | ')).toBe('')
@@ -2081,13 +2078,18 @@ test('a container app can let the gate serve its build, which asks for a publish
       expect(wrapper.vm.form.gate_files).toBe(true)
       expect(publishField()).toBe(true)
       // with the files comes the SPA fallback — the app is asked first, only its 404 replaced
-      const spa = wrapper.findAll('label.check-label').find(l => l.text().includes('a page the app does not know'))
+      // set in under the checkbox they depend on
+      const nested = wrapper.find('.nested-options')
+      expect(nested.text()).toContain('Publish directory')
+      const spa = nested.findAll('label.check-label').find(l => l.text().includes('Single-page app'))
       await spa.find('input').setValue(true)
       expect(wrapper.vm.form.spa_fallback).toBe(true)
       wrapper.vm.form.subdomain = 'shop'
       wrapper.vm.form.port = '4321'
       await settle()
-      expect(wrapper.text()).toContain("→ the build's files, then localhost:4321")
+      expect(wrapper.text().replace(/\s+/g, ' ')).toContain('https://shop.apps.example.com → build files, then :4321')
+      // the subdomain field ends in the domain it goes in front of
+      expect(wrapper.find('.input-affix-tail').text()).toBe('.apps.example.com')
       // a static site has no such option — it is files only
       wrapper.vm.form.runtime = 'static'
       await settle()
