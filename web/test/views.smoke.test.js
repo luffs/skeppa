@@ -2641,6 +2641,77 @@ describe('updating the fleet', () => {
     expect(posted).toEqual(['/api/nodes/1/api/projects/8/deploy', '/api/nodes/2/api/projects/3/deploy'])
   })
 
+  // This panel's own project too — last, once every other server's deploy
+  // has been taken on, since theirs go out through its relay.
+  function seedHerePanel() {
+    seedPanels()
+    const here = project(9, 'skeppa', ADMIN)
+    Object.assign(here.info, { runtime: 'pm2', pm2_name: 'skeppa', branch: 'main' })
+    store.live.projects[9] = here
+    return here
+  }
+
+  test('this panel updates too, last of all', async () => {
+    seedHerePanel()
+    const order = []
+    const post = vi.spyOn(api, 'post').mockImplementation(async url => {
+      order.push(url)
+      await new Promise(r => setTimeout(r, url.startsWith('/api/nodes/') ? 5 : 0)) // the fleet answers slower
+      return { id: 1 }
+    })
+    const { problems } = await expectCleanRender(FleetView, {
+      steps: async wrapper => {
+        expect(wrapper.find('.fleet-server.here .fleet-server-actions button').text()).toBe('Update panel')
+        await wrapper.findAll('.page-head button').find(b => b.text() === 'Update all 3 panels').trigger('click')
+        await settle()
+        expect(dialogState.message).toContain('This panel goes last')
+        settleDialog(true)
+        await new Promise(r => setTimeout(r, 30))
+        await settle()
+      },
+    })
+    post.mockRestore()
+    expect(problems.join(' | ')).toBe('')
+    expect(order.slice(0, 2).sort()).toEqual(['/api/nodes/1/api/projects/8/deploy', '/api/nodes/2/api/projects/3/deploy'])
+    expect(order[2]).toBe('/api/projects/9/deploy')
+  })
+
+  test('if a server could not be asked, this panel stays as it is', async () => {
+    seedHerePanel()
+    const post = vi.spyOn(api, 'post').mockImplementation(async url => {
+      if (url.startsWith('/api/nodes/1/')) throw new Error('offline')
+      return { id: 1 }
+    })
+    const { problems } = await expectCleanRender(FleetView, {
+      steps: async wrapper => {
+        await wrapper.findAll('.page-head button').find(b => b.text() === 'Update all 3 panels').trigger('click')
+        await settle()
+        settleDialog(true)
+        await settle()
+        await settle()
+        expect(wrapper.text()).toContain('this panel was left as it is')
+      },
+    })
+    const posted = post.mock.calls.map(c => c[0])
+    post.mockRestore()
+    expect(problems.join(' | ')).toBe('')
+    expect(posted).not.toContain('/api/projects/9/deploy')
+  })
+
+  test('a panel behind its own branch says so, this one included', async () => {
+    const here = seedHerePanel()
+    here.deployedSha = 'aaaaaaa000'
+    here.headCommit = { sha: 'bbbbbbb111', message: 'Newer', pushedAt: '2026-11-28T10:00:00Z' }
+    const { problems } = await expectCleanRender(FleetView, {
+      steps: async wrapper => {
+        const chip = wrapper.find('.fleet-server.here .fleet-behind')
+        expect(chip.text()).toBe('new commits')
+        expect(chip.attributes('title')).toContain('main is at bbbbbbb — Newer (it runs aaaaaaa)')
+      },
+    })
+    expect(problems.join(' | ')).toBe('')
+  })
+
   test('a server without a panel project, or offline, or mid-update, is not offered', async () => {
     seedPanels()
     delete store.live.nodeStates[2].projects[3]

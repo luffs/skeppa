@@ -71,7 +71,10 @@
                 <span class="chip" :class="r.state.color">{{ r.state.text }}</span>
                 <span v-if="r.seen" class="fleet-dim"> {{ r.seen }}</span>
               </td>
-              <td><span v-if="r.version" class="chip" :class="r.version.color" :title="r.version.title">{{ r.version.text }}</span></td>
+              <td>
+                <span v-if="r.version" class="chip" :class="r.version.color" :title="r.version.title">{{ r.version.text }}</span>
+                <span v-if="r.behind" class="chip amber fleet-behind" :title="r.behind.title">new commits</span>
+              </td>
               <td class="mono">{{ r.load || '—' }}</td>
               <td class="mono" :title="r.memory?.title">{{ r.memory ? `${r.memory.percent}%` : '—' }}</td>
               <td>
@@ -89,11 +92,11 @@
               </td>
               <td class="fleet-server-actions">
                 <button
-                  v-if="r.node && r.panel && r.node.online"
+                  v-if="r.panel && (!r.node || r.node.online)"
                   type="button"
                   class="small secondary"
                   :disabled="updating(r)"
-                  :title="`Deploy ${r.name}'s own panel project (${r.panel.info.name}): the latest commit of ${r.panel.info.branch}`"
+                  :title="`Deploy ${r.node ? `${r.name}'s` : 'this panel\'s'} own panel project (${r.panel.info.name}): the latest commit of ${r.panel.info.branch}`"
                   @click="updateOne(r)"
                 >{{ updating(r) ? 'Updating…' : 'Update panel' }}</button>
               </td>
@@ -113,7 +116,7 @@ import { api } from '../api.js'
 import { store } from '../store.js'
 import { confirmDialog } from '../lib/dialog.js'
 import { localShip, nodeShip } from '../lib/ship.js'
-import { diskOf, diskTone, memoryOf, loadOf, versionChip, stateChip, lastSeen, vesselsOf, panelOf, backupOf } from '../lib/fleet.js'
+import { diskOf, diskTone, memoryOf, loadOf, versionChip, stateChip, lastSeen, vesselsOf, panelOf, panelBehind, backupOf } from '../lib/fleet.js'
 import FleetLog from '../components/FleetLog.vue'
 import JoinCode from '../components/JoinCode.vue'
 
@@ -133,7 +136,7 @@ export default {
       newName: '',
       addError: '',
       busy: false,
-      busyPanels: {}, // node id -> true while its panel deploy is being asked for
+      busyPanels: {}, // row key -> true while its panel deploy is being asked for
       updatingAll: false,
       join: null, // { name, code, expiresAt }
       error: '',
@@ -154,6 +157,7 @@ export default {
       const row = (node, ship) => {
         const state = stateChip(node)
         const disk = diskOf(ship)
+        const panel = panelOf(ship)
         return {
           key: node ? `n${node.id}` : 'here',
           node,
@@ -170,7 +174,8 @@ export default {
           backup: backupOf(ship),
           vessels: vesselsOf(ship),
           filter: node ? String(node.id) : 'here',
-          panel: node ? panelOf(ship) : null,
+          panel,
+          behind: panelBehind(panel),
         }
       }
       return [row(null, localShip), ...this.nodes.map(n => row(n, shipFor(n.id)))]
@@ -182,39 +187,56 @@ export default {
     gapCount() {
       return this.rows.filter(r => r.node && r.version?.gap).length
     },
-    // The servers whose own panel can be deployed from here right now.
+    // The servers whose own panel can be deployed from here right now —
+    // this one among them, always last (updateAll).
     updatable() {
-      return this.rows.filter(r => r.node?.online && r.panel && !this.updating(r))
+      return this.rows.filter(r => (!r.node || r.node.online) && r.panel && !this.updating(r))
     },
   },
   methods: {
     updating(r) {
-      return Boolean(r.panel?.currentDeployment) || Boolean(this.busyPanels[r.node?.id])
+      return Boolean(r.panel?.currentDeployment) || Boolean(this.busyPanels[r.key])
     },
     async deployPanel(r) {
-      this.busyPanels = { ...this.busyPanels, [r.node.id]: true }
+      this.busyPanels = { ...this.busyPanels, [r.key]: true }
       try {
         await r.ship.api.post(`/api/projects/${r.panel.info.id}/deploy`)
+        return true
       } catch (err) {
         this.error = `Updating ${r.name} failed: ${err.message}`
+        return false
       } finally {
-        this.busyPanels = { ...this.busyPanels, [r.node.id]: false }
+        this.busyPanels = { ...this.busyPanels, [r.key]: false }
         this.$refs.log?.refresh()
       }
     },
     async updateOne(r) {
-      if (!(await confirmDialog(`Update ${r.name}'s panel? It deploys ${r.panel.info.name} at the latest commit of ${r.panel.info.branch}, and that panel restarts — its apps keep running, and it reports again in a moment.`, { confirmLabel: 'Update' }))) return
+      const message = r.node
+        ? `Update ${r.name}'s panel? It deploys ${r.panel.info.name} at the latest commit of ${r.panel.info.branch}, and that panel restarts — its apps keep running, and it reports again in a moment.`
+        : `Update this panel? It deploys ${r.panel.info.name} at the latest commit of ${r.panel.info.branch} and restarts — this page loses its connection for a moment and comes back by itself; the apps keep running.`
+      if (!(await confirmDialog(message, { confirmLabel: 'Update' }))) return
       this.error = ''
       await this.deployPanel(r)
     },
+    // Every server's panel, and this one's last: the fleet's deploys go out
+    // through this panel's relay, so it restarts only once each of them has
+    // been taken on (a 202 — the agent carries on by itself from there). If
+    // any could not be asked, this one stays as it is, to try again from.
     async updateAll() {
       const targets = this.updatable
+      const fleet = targets.filter(r => r.node)
+      const here = targets.find(r => !r.node)
       const names = targets.map(r => r.name).join(', ')
-      if (!(await confirmDialog(`Update the panel on ${targets.length === 1 ? names : `${targets.length} servers (${names})`}? Each deploys its own panel project at the latest commit of its branch and restarts — their apps keep running.`, { confirmLabel: 'Update' }))) return
+      const restarts = here
+        ? `${fleet.length ? ' This panel goes last, once the others have started,' : ' This panel'} restarts too: the page loses its connection for a moment and comes back by itself.`
+        : ''
+      if (!(await confirmDialog(`Update the panel on ${targets.length === 1 ? names : `${targets.length} servers (${names})`}? Each deploys its own panel project at the latest commit of its branch and restarts — their apps keep running.${restarts}`, { confirmLabel: 'Update' }))) return
       this.error = ''
       this.updatingAll = true
       try {
-        await Promise.all(targets.map(r => this.deployPanel(r)))
+        const asked = await Promise.all(fleet.map(r => this.deployPanel(r)))
+        if (here && asked.every(Boolean)) await this.deployPanel(here)
+        else if (here) this.error += ' — this panel was left as it is, so you can try again from here.'
       } finally {
         this.updatingAll = false
       }
@@ -256,6 +278,7 @@ function shipFor(id) {
 .fleet-servers { margin-top: 16px; }
 .fleet-table { width: 100%; font-size: 13.5px; }
 .fleet-table th, .fleet-table td { padding: 8px 10px; text-align: left; white-space: nowrap; }
+.fleet-behind { margin-left: 4px; }
 .fleet-server.here td { background: var(--hover, rgba(127, 127, 127, 0.04)); }
 .fleet-server-name { font-weight: 600; }
 .fleet-server-name .dot { margin-right: 8px; }

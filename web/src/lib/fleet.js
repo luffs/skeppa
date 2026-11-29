@@ -92,6 +92,17 @@ export function vesselsOf(ship) {
   return { count: lives.length, attention }
 }
 
+// Its panel project's branch has commits it does not run: { title } for the
+// chip that says so, or null. Mid-deploy it is on its way and says nothing.
+// This catches what comparing versions cannot — the panel the others are
+// compared with being behind itself.
+export function panelBehind(panel) {
+  const head = panel?.headCommit
+  if (!head?.sha || panel.currentDeployment || head.sha === panel.deployedSha) return null
+  const deployed = panel.deployedSha ? ` (it runs ${panel.deployedSha.slice(0, 7)})` : ''
+  return { title: `${panel.info?.branch ?? 'Its branch'} is at ${head.sha.slice(0, 7)}${head.message ? ` — ${head.message}` : ''}${deployed}; Update panel deploys it` }
+}
+
 // Its own panel project: the pm2 project named as its panel
 // (system.selfPm2Name). A server installed without one has none, and is
 // updated on the server itself.
