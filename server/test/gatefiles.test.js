@@ -78,12 +78,12 @@ test('an app with gate_files: GET/HEAD for a file in the snapshot is the gate\'s
     expect(files.routes.at(-1).handle[0]).toEqual({ handler: 'file_server', root })
   }
   // the rest — POSTs to /, /api/…, anything not in the build — reaches the app untouched (no encode in front)
-  expect(app).toEqual({ handle: [{ handler: 'reverse_proxy', upstreams: [{ dial: 'localhost:4321' }] }] })
+  expect(app).toEqual({ handle: [{ handler: 'reverse_proxy', upstreams: [{ dial: 'localhost:4321' }], load_balancing: { try_duration: '10s', try_interval: '250ms' } }] })
   expect(JSON.stringify(handler)).not.toContain('source')
 
   // without the option an app is a plain proxy, as always
   await post(1, { ...APP, name: 'Api', subdomain: 'api', port: 4322 })
-  expect(routeFor('api.apps.example.com').handle).toEqual([{ handler: 'reverse_proxy', upstreams: [{ dial: 'localhost:4322' }] }])
+  expect(routeFor('api.apps.example.com').handle).toEqual([{ handler: 'reverse_proxy', upstreams: [{ dial: 'localhost:4322' }], load_balancing: { try_duration: '10s', try_interval: '250ms' } }])
 
   const proxy = createProxy({ db, config, fetchFn: async () => ({ ok: true }), pm2: { describe: async () => null }, which: () => '/usr/bin/caddy' })
   const listed = Object.fromEntries((await proxy.status()).routes.map(r => [r.host, { static: r.static, files: r.files }]))
@@ -208,12 +208,12 @@ test('the SPA fallback on a gate_files app: the app answers a page load first, a
   expect(pageLoad.match).toEqual([{ method: ['GET', 'HEAD'], header: { Accept: ['*text/html*'] } }])
   expect(pageLoad.terminal).toBe(true)
   const [proxy] = pageLoad.handle
-  expect(proxy).toMatchObject({ handler: 'reverse_proxy', upstreams: [{ dial: 'localhost:4321' }] })
+  expect(proxy).toMatchObject({ handler: 'reverse_proxy', upstreams: [{ dial: 'localhost:4321' }], load_balancing: { try_duration: '10s', try_interval: '250ms' } })
   const [onMissing] = proxy.handle_response
   expect(onMissing.match).toEqual({ status_code: [404] }) // whatever else the app says stands
   expect(onMissing.routes[0].handle).toEqual([{ handler: 'rewrite', uri: '/index.html' }])
   expect(onMissing.routes[1].handle[0].routes.at(-1).handle[0]).toEqual({ handler: 'file_server', root })
-  expect(app).toEqual({ handle: [{ handler: 'reverse_proxy', upstreams: [{ dial: 'localhost:4321' }] }] })
+  expect(app).toEqual({ handle: [{ handler: 'reverse_proxy', upstreams: [{ dial: 'localhost:4321' }], load_balancing: { try_duration: '10s', try_interval: '250ms' } }] })
 
   // off: the routes are as without it, and switching it is applied to the gate at once
   applied.length = 0

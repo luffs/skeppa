@@ -48,6 +48,7 @@
         :run-image="form.run_image" @update:run-image="set('run_image', $event)"
         :pm2-name="form.pm2_name" @update:pm2-name="set('pm2_name', $event)"
         :memory-mb="form.memory_mb" @update:memory-mb="set('memory_mb', $event)"
+        :start-timeout="form.start_timeout" @update:start-timeout="set('start_timeout', $event)"
         :network-profile="form.network_profile" @update:network-profile="set('network_profile', $event)"
         :host-access="form.host_access" @update:host-access="set('host_access', $event)"
         :networks="form.networks" @update:networks="set('networks', $event)"
@@ -160,7 +161,7 @@ import RoutingFields from './RoutingFields.vue'
 
 // Which section shows which field's error — and opens for it.
 const SOURCE = ['repo_full_name', 'git_url', 'branch', 'name', 'slug', 'group_id']
-const RUNTIME = ['runtime', 'start_command', 'run_image', 'pm2_name', 'memory_mb', 'network_profile', 'networks', 'host_access', 'mounts']
+const RUNTIME = ['runtime', 'start_command', 'run_image', 'pm2_name', 'memory_mb', 'start_timeout', 'network_profile', 'networks', 'host_access', 'mounts']
 const BUILD = ['build_image', 'deploy_script', 'cwd']
 const ROUTING = ['subdomain', 'port']
 // The publish directory is a static site's (Runtime) or an app's gate files' (Routing).

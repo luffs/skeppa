@@ -44,12 +44,18 @@ export function runtimeEnv(project, envVars) {
 // dir for tools that read .env from disk themselves; off, any previously
 // written copies are removed so no plaintext lingers. Always returns the
 // decrypted vars. Called on every deploy, on ENV save, and on toggle changes.
-export function syncEnvFiles(db, config, project) {
-  const dirs = projectDirs(config, project)
+// `dirs`: a deploy's build directories (deploy/slots.js), for the copy in
+// the working tree being built rather than the one running.
+export function syncEnvFiles(db, config, project, dirs = projectDirs(config, project)) {
   const envVars = decryptedEnv(db, config, project.id)
   if (!project.write_env_file) {
     rmSync(join(dirs.shared, '.env'), { force: true })
-    rmSync(join(dirs.work, '.env'), { force: true })
+    // Every working tree that may hold a copy: the one asked about, what
+    // runs, and the build kept beside it (deploy/slots.js) — a swap or a
+    // rollback would otherwise bring an old plaintext copy back.
+    const live = projectDirs(config, project)
+    const kept = join(`${live.source}.next`, project.cwd ?? '')
+    for (const work of new Set([dirs.work, live.work, kept])) rmSync(join(work, '.env'), { force: true })
     return envVars
   }
   mkdirSync(dirs.shared, { recursive: true })
@@ -64,9 +70,9 @@ export function syncEnvFiles(db, config, project) {
 // by the previous deploy is removed here, and syncEnvFiles runs after the
 // script instead of before — so a dependency's postinstall has nothing to
 // read. The running app is unaffected either way.
-export function prepareBuildEnv(config, project, envVars) {
+export function prepareBuildEnv(config, project, envVars, dirs = projectDirs(config, project)) {
   if (project.build_env) return envVars
-  rmSync(join(projectDirs(config, project).work, '.env'), { force: true })
+  rmSync(join(dirs.work, '.env'), { force: true })
   return {}
 }
 

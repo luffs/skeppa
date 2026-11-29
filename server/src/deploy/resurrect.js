@@ -2,7 +2,7 @@ import { existsSync, rmSync } from 'node:fs'
 import { projectDirs, decryptedEnv, runtimeEnv, writeEcosystem } from './envfiles.js'
 import * as realPm2 from './pm2.js'
 import { createContainerClient } from '../containers/client.js'
-import { appContainerName, recreateAppContainer } from '../containers/runtime.js'
+import { appContainerName, previousContainerName, recreateAppContainer } from '../containers/runtime.js'
 import { liveRuntime } from '../lib/runtime.js'
 
 // After a server reboot nothing starts the apps (the pm2 dump holds only the
@@ -53,6 +53,15 @@ export async function resurrectApps({ db, config, pm2 = realPm2, containers = nu
 
     if (project.live_runtime === 'container') {
       rmSync(dirs.ecosystem, { force: true }) // stale from a pm2 era
+      // A container a deploy set aside, left by a panel that stopped mid-deploy:
+      // nothing will put it back now, and the Engine room would show it as
+      // an app of its own.
+      // Best-effort: bringing the apps back matters more.
+      try {
+        await engine?.removeContainer?.(previousContainerName(appContainerName(project.slug)))
+      } catch {
+        // left for the next deploy, which removes it too
+      }
       if (!project.start_command?.trim() || !project.auto_start) continue
       if (!existsSync(dirs.source)) continue
       if (!engine) {

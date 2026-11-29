@@ -151,7 +151,15 @@ function carryHashedAssets(current, staging, alreadyCarried) {
 // Copies workDir/publishDir into `target`, replacing what was there in one
 // swap. Returns { files, bytes, symlinks, hidden, carried, hasIndex }. On
 // any failure the previously published site is left exactly as it was.
-export function publishStatic({ workDir, publishDir, target }) {
+export function publishStatic(args) {
+  return stagePublish(args).commit()
+}
+
+// The same in two steps, for a deploy that swaps the files in only once the
+// app behind them is up: the copy now (throws as publishStatic does), and
+// `commit()` — the swap — or `discard()` later. Until the commit the gate
+// serves what it did.
+export function stagePublish({ workDir, publishDir, target }) {
   const root = resolvePublishRoot(workDir, publishDir)
   const staging = `${target}.next`
   const previous = `${target}.old`
@@ -166,7 +174,15 @@ export function publishStatic({ workDir, publishDir, target }) {
     rmSync(staging, { recursive: true, force: true })
     throw err instanceof PublishError ? err : new PublishError(`could not copy the site: ${err.message}`)
   }
+  return {
+    ...tally,
+    carried: carried.length,
+    commit: () => swapIn({ target, staging, previous, carried, tally }),
+    discard: () => rmSync(staging, { recursive: true, force: true }),
+  }
+}
 
+function swapIn({ target, staging, previous, carried, tally }) {
   // Swap: the old snapshot steps aside, the new one takes its name. If the
   // second rename fails the old one is put back.
   rmSync(previous, { recursive: true, force: true })

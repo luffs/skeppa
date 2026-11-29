@@ -168,7 +168,8 @@ test('a panel-stopped container app (auto_start off) stays down', async () => {
 
   const containers = fakeContainers({ exists: true, running: false })
   expect(await resurrectApps({ db, config, pm2: fakePm2([]), containers, log: () => {} })).toEqual([])
-  expect(containers.calls).toEqual([])
+  // nothing started — only a container a deploy set aside is cleared away
+  expect(containers.calls).toEqual([['remove', 'skeppa-app-capp-previous']])
 })
 
 test('scrubs a stale ecosystem file left from a pm2 era on container projects', async () => {

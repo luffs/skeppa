@@ -105,7 +105,7 @@ test('a static project is routed to a file server on its snapshot; an app to its
   const routes = buildCaddyConfig(db, config).apps.http.servers.skeppa.routes
   const byHost = Object.fromEntries(routes.filter(r => r.match).map(r => [r.match[0].host[0], r.handle]))
 
-  expect(byHost['api.apps.example.com']).toEqual([{ handler: 'reverse_proxy', upstreams: [{ dial: 'localhost:4001' }] }])
+  expect(byHost['api.apps.example.com']).toEqual([{ handler: 'reverse_proxy', upstreams: [{ dial: 'localhost:4001' }], load_balancing: { try_duration: '10s', try_interval: '250ms' } }])
 
   const root = staticRoot(config, 'site')
   expect(root).toBe(join(config.appsDir, 'site', 'public'))

@@ -173,6 +173,11 @@ export function createContainerClient({ socketPath, fetchFn = fetch, timeouts = 
       return await res.json()
     },
 
+    // A new name for a container, stopped or running.
+    async renameContainer(id, name) {
+      await api('POST', `/containers/${encodeURIComponent(id)}/rename?name=${encodeURIComponent(name)}`)
+    },
+
     async removeContainer(id) {
       try {
         await api('DELETE', `/containers/${encodeURIComponent(id)}?force=true&v=true`)
@@ -257,6 +262,17 @@ export function createContainerClient({ socketPath, fetchFn = fetch, timeouts = 
     async pruneImages() {
       const res = await api('POST', '/images/prune', null, { timeoutMs: T.sweep })
       return await res.json()
+    },
+
+    // true when the engine store has this image (a ref or an id).
+    async hasImage(ref) {
+      try {
+        await api('GET', `/images/${encodeURIComponent(ref)}/json`)
+        return true
+      } catch (err) {
+        if (err.status === 404) return false
+        throw err
+      }
     },
 
     // true when the engine store has a network by this exact name.

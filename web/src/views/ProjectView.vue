@@ -249,7 +249,7 @@ const PRIMARY_LABELS = ['Set sail — deploy', 'Deploy latest', 'Retry deploy', 
 // What the Rigging form edits — what "unsaved changes" counts.
 const FORM_FIELDS = [
   'name', 'group_id', 'git_url', 'repo_full_name', 'branch', 'auto_deploy', 'runtime', 'start_command',
-  'build_image', 'run_image', 'pm2_name', 'memory_mb', 'network_profile', 'host_access', 'networks', 'mounts',
+  'build_image', 'run_image', 'pm2_name', 'memory_mb', 'start_timeout', 'network_profile', 'host_access', 'networks', 'mounts',
   'publish_dir', 'spa_fallback', 'gate_files', 'deploy_script', 'cwd', 'build_env', 'write_env_file',
   'subdomain', 'port',
 ]
@@ -258,7 +258,7 @@ const DISCARD = 'You have unsaved changes in Rigging. Leave them behind?'
 // rest (name, pier, auto deploy, routing, the .env toggle) applies on save.
 const DEPLOY_FIELDS = [
   'git_url', 'repo_full_name', 'branch', 'runtime', 'start_command', 'build_image', 'run_image', 'pm2_name',
-  'memory_mb', 'network_profile', 'host_access', 'networks', 'mounts', 'publish_dir', 'gate_files', 'deploy_script', 'cwd',
+  'memory_mb', 'start_timeout', 'network_profile', 'host_access', 'networks', 'mounts', 'publish_dir', 'gate_files', 'deploy_script', 'cwd',
   'build_env', 'port',
 ]
 
@@ -653,6 +653,7 @@ export default {
         subdomain: p.subdomain ?? '',
         port: p.port ?? '',
         memory_mb: p.memory_mb ?? '',
+        start_timeout: p.start_timeout ?? 30,
         git_url: p.git_url ?? '',
         network_profile: p.network_profile ?? 'open',
         host_access: !!p.host_access,
@@ -689,6 +690,7 @@ export default {
           subdomain: this.edit.subdomain || null,
           port: String(this.edit.port ?? '').trim() || null,
           memory_mb: String(this.edit.memory_mb ?? '').trim() || null,
+          start_timeout: String(this.edit.start_timeout ?? '').trim() || null,
         })
         // LiveState carries the update to `project`; re-seed the form with the
         // server-normalized values.

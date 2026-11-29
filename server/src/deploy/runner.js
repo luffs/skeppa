@@ -4,11 +4,13 @@ import { resolveShell, scriptEnvBase } from '../lib/shell.js'
 import { projectDefaults, getProjectInfo, getRecentDeployments } from '../live/state.js'
 import { projectDirs, syncEnvFiles, writeEcosystem, runtimeEnv, decryptedEnv, prepareBuildEnv } from './envfiles.js'
 import { syncRepo } from './git.js'
-import { publishStatic, unpublishStatic } from './publish.js'
+import { stagePublish, unpublishStatic } from './publish.js'
+import { usesSlots, buildDirs, swapSlots, dropNextSlot } from './slots.js'
+import { waitUntilUp } from './healthcheck.js'
 import { runScriptInContainer } from './sandbox.js'
 import * as realPm2 from './pm2.js'
 import { createContainerClient } from '../containers/client.js'
-import { appContainerName, recreateAppContainer } from '../containers/runtime.js'
+import { appContainerName, recreateAppContainer, restorePreviousContainer, dropPreviousContainer } from '../containers/runtime.js'
 import { isReservedPm2Name } from '../lib/runtime.js'
 import { renameSlug } from './rename.js'
 
@@ -247,6 +249,11 @@ export class DeployRunner {
   async clone(projectId) {
     const project = this.db.query('SELECT * FROM projects WHERE id = ?').get(projectId)
     if (!project) throw new Error(`project ${projectId} not found`)
+    // What runs is mounted from source/: a deployed container (or static)
+    // project only ever gets new code there through a build that worked.
+    if (usesSlots(project) && project.deployed_runtime) {
+      throw new DeployError('already deployed — Freight shows what runs; deploy to bring in newer code')
+    }
     return this._hold(project.id, CLONING, 'a deploy is under way — it checks the code out itself', async () => {
       const token = project.git_url ? null : await this.github.getInstallationToken(project.repo_full_name)
       const before = this._recordedHead(project.id)
@@ -317,9 +324,14 @@ export class DeployRunner {
     }
   }
 
-  // The real pipeline: token -> git -> .env -> deploy script -> pm2.
+  // The real pipeline: token -> git -> .env -> deploy script -> start.
+  // A container or static project builds in its second place (slots.js) and
+  // is swapped in only once that worked; a pm2 project builds in place.
   async _deploy(project, deploymentId, log) {
     const dirs = projectDirs(this.config, project)
+    const slotted = usesSlots(project)
+    const build = slotted ? buildDirs(dirs, project) : dirs
+    if (!slotted) dropNextSlot(dirs)
 
     let token = null
     if (!project.git_url) {
@@ -331,12 +343,12 @@ export class DeployRunner {
     const pinned = this.db.query(
       `SELECT commit_sha FROM deployments WHERE id = ? AND "trigger" = 'redeploy'`
     ).get(deploymentId)?.commit_sha ?? null
-    log.line(`▸ syncing ${project.git_url || project.repo_full_name} @ ${project.branch}`)
+    log.line(`▸ syncing ${project.git_url || project.repo_full_name} @ ${project.branch}${slotted ? ' — beside what runs, which is not touched until the build works' : ''}`)
     if (pinned) log.line(`▸ redeploying an earlier commit, ${pinned.slice(0, 7)} — the branch head stays undeployed`)
     const before = this._recordedHead(project.id)
     const { sha, message, committedAt } = await syncRepo({
       sha: pinned,
-      dir: dirs.source,
+      dir: build.source,
       repoFullName: project.repo_full_name,
       gitUrl: project.git_url || null,
       branch: project.branch,
@@ -344,7 +356,7 @@ export class DeployRunner {
       onLine: log.line,
     })
     log.line(`▸ checked out ${sha.slice(0, 7)} — ${message}`)
-    this._live(project.id).checkedOut = true
+    if (!slotted) this._live(project.id).checkedOut = true
     if (!pinned) this._noteHead(project.id, before, { sha, message, committedAt })
     this.db.query('UPDATE deployments SET commit_sha = ?, commit_message = COALESCE(commit_message, ?) WHERE id = ?')
       .run(sha, message, deploymentId)
@@ -355,7 +367,7 @@ export class DeployRunner {
     // script's environment, no .env in the working tree until it is done.
     const buildAccess = Boolean(project.build_env)
     const envVars = buildAccess
-      ? syncEnvFiles(this.db, this.config, project)
+      ? syncEnvFiles(this.db, this.config, project, build)
       : decryptedEnv(this.db, this.config, project.id)
     if (buildAccess) {
       log.line(project.write_env_file
@@ -369,54 +381,161 @@ export class DeployRunner {
       log.line(this.config.sandbox === 'podman'
         ? '▸ running deploy script (podman sandbox)'
         : '▸ running deploy script')
-      await this._runScript(project, dirs, prepareBuildEnv(this.config, project, envVars), log)
+      await this._runScript(project, build, prepareBuildEnv(this.config, project, envVars, build), log)
     } else {
       log.line('▸ no deploy script configured, skipping')
     }
     // .env (if that toggle is on) is written now, for the runtime only.
-    if (!buildAccess) syncEnvFiles(this.db, this.config, project)
+    if (!buildAccess) syncEnvFiles(this.db, this.config, project, build)
 
-    // Published before the app is touched: a build that did not produce
-    // the directory fails here, with the running app and its files as they
-    // were. For an app the gate serves the new files at once; the app
-    // follows seconds later, and the old chunks stay (publish.js).
-    if (project.runtime === 'static' || project.gate_files) this._publish(project, dirs, log)
     if (project.runtime === 'static') {
-      // nothing to start
+      // Published from the build; then the build becomes what Freight shows.
+      // A publish that fails leaves the site and source/ as they were.
+      this._publish(project, build, log)
+      this._swapIn(project, dirs, log)
+    } else if (project.start_command?.trim() && project.runtime === 'container') {
+      await this._startContainer(project, dirs, build, envVars, log)
     } else if (project.start_command?.trim()) {
+      // Published before the app is touched: a build that did not produce
+      // the directory fails here, with the running app and its files as
+      // they were. The gate serves the new files at once; the app follows.
+      if (project.gate_files) this._publish(project, build, log)
       const appEnv = runtimeEnv(project, envVars)
-      if (project.runtime === 'container') {
-        // A pm2 process from before a pm2 → container switch still holds the
-        // port this container is about to publish.
-        rmSync(dirs.ecosystem, { force: true })
-        if (project.deployed_runtime === 'pm2') await this._removeLeftoverPm2(project)
-        log.line(`▸ recreating container ${appContainerName(project.slug)}`)
-        await recreateAppContainer({
-          config: this.config, project, dirs, env: appEnv,
-          onLine: log.line, client: this.containerClient, db: this.db,
-        })
+      await this._removeStaleContainer(project.slug)
+      // Null for the self project — which also scrubs any stale generated
+      // spec, so panel restarts fall back to a plain `pm2 restart`.
+      const ecosystemPath = writeEcosystem(this.config, project)
+      if (project.pm2_name === this.config.selfPm2Name) {
+        log.line('▸ self-deploy detected: pm2 reload will run detached after this deploy finalizes')
+        // The deployed checkout's own ecosystem file: cwd resolves to the
+        // new source dir, and the spec shape matches the one the installer
+        // started the panel with — one definition, never a reload-merge.
+        setTimeout(() => this.pm2.startOrReloadDetached(join(dirs.source, 'ecosystem.config.cjs'), appEnv), 1500)
       } else {
-        await this._removeStaleContainer(project.slug)
-        // Null for the self project — which also scrubs any stale generated
-        // spec, so panel restarts fall back to a plain `pm2 restart`.
-        const ecosystemPath = writeEcosystem(this.config, project)
-        if (project.pm2_name === this.config.selfPm2Name) {
-          log.line('▸ self-deploy detected: pm2 reload will run detached after this deploy finalizes')
-          // The deployed checkout's own ecosystem file: cwd resolves to the
-          // new source dir, and the spec shape matches the one the installer
-          // started the panel with — one definition, never a reload-merge.
-          setTimeout(() => this.pm2.startOrReloadDetached(join(dirs.source, 'ecosystem.config.cjs'), appEnv), 1500)
-        } else {
-          log.line(`▸ pm2 startOrReload ${project.pm2_name}`)
-          await this.pm2.startOrReload(ecosystemPath, appEnv)
-        }
+        log.line(`▸ pm2 startOrReload ${project.pm2_name}`)
+        await this.pm2.startOrReload(ecosystemPath, appEnv)
       }
       // A deploy that (re)started the app means it should start at boot too.
       this.db.query('UPDATE projects SET auto_start = 1 WHERE id = ?').run(project.id)
     } else {
+      // Build-only: nothing runs, so nothing to wait for.
+      if (project.gate_files) this._publish(project, build, log)
+      if (slotted) this._swapIn(project, dirs, log)
       log.line('▸ no start command configured, skipping start')
     }
     await this._settle(project, dirs, log)
+  }
+
+  // The build becomes source/ (slots.js) — what runs from now on, and what
+  // Freight shows. Returns whether there was one before it.
+  _swapIn(project, dirs, log) {
+    const hadPrevious = swapSlots(dirs)
+    this._live(project.id).checkedOut = true
+    if (hadPrevious) log.line('▸ the previous build is kept beside it, to go back to')
+    return hadPrevious
+  }
+
+  // A container app: its build is swapped in and a container started on it,
+  // the old container kept aside (stopped, renamed) rather than removed.
+  // Only once the new one answers are its gate files swapped in too — the
+  // new pages and the new app go live together — and the old container
+  // dropped. Anything failing after the swap — the image, the create, the
+  // start check, the gate files — puts it all back: the previous build into
+  // source/, and the previous container, with its own spec and ENV, started
+  // again as it was (_putBack). The deploy fails either way.
+  async _startContainer(project, dirs, build, envVars, log) {
+    const staged = project.gate_files ? this._stagePublish(project, build, log) : null
+    const appEnv = runtimeEnv(project, envVars)
+    const engine = this.containerClient ?? createContainerClient({ socketPath: this.config.containerSocket })
+    const name = appContainerName(project.slug)
+    let swapped = false
+    let hadPrevious = false
+    try {
+      // A pm2 process from before a pm2 → container switch still holds the
+      // port this container is about to publish.
+      rmSync(dirs.ecosystem, { force: true })
+      if (project.deployed_runtime === 'pm2') await this._removeLeftoverPm2(project)
+      hadPrevious = this._swapIn(project, dirs, log)
+      swapped = true
+      log.line(`▸ recreating container ${name}`)
+      try {
+        await recreateAppContainer({
+          config: this.config, project, dirs, env: appEnv,
+          onLine: log.line, client: engine, db: this.db, keepPrevious: true,
+        })
+      } catch (err) {
+        log.line(`✖ could not start the new version: ${err.message}`)
+        await this._putBack(project, dirs, engine, name, hadPrevious, log, { ran: false })
+        throw new DeployError(`could not start the new version — ${err.message}`)
+      }
+      // A deploy that (re)started the app means it should start at boot too.
+      this.db.query('UPDATE projects SET auto_start = 1 WHERE id = ?').run(project.id)
+      const timeout = project.start_timeout || 30
+      log.line(project.port
+        ? `▸ waiting for the app to answer on port ${project.port} (up to ${timeout} s)`
+        : '▸ checking that the app keeps running')
+      const health = await waitUntilUp({ engine, name, port: project.port, timeoutMs: timeout * 1000 })
+      if (!health.up) {
+        log.line(`✖ the new version did not come up: ${health.reason}`)
+        await this._tailInto(engine, name, log)
+        const back = await this._putBack(project, dirs, engine, name, hadPrevious, log, { ran: true })
+        throw new DeployError(`the new version did not come up — ${health.reason}${back ? '; the previous version runs again' : ''}`)
+      }
+      log.line('▸ the app is up')
+      if (staged) {
+        try {
+          this._commitPublish(project, staged, log)
+        } catch (err) {
+          log.line(`✖ ${err.message}`)
+          await this._putBack(project, dirs, engine, name, hadPrevious, log, { ran: true })
+          throw new DeployError(`${err.message} — the previous version runs again`)
+        }
+      }
+    } catch (err) {
+      staged?.discard()
+      if (swapped) this.poller?.expectRestart(project.id) // a restart of ours, not a crash
+      throw err
+    }
+    await dropPreviousContainer(engine, name)
+  }
+
+  // After a failure past the swap: the previous build back into source/, and
+  // the container kept aside started again in place of the new one. Without
+  // one kept (the first container deploy) the files still go back, and what
+  // still runs — if anything — runs on as it was. Returns whether the
+  // previous version runs again.
+  async _putBack(project, dirs, engine, name, hadPrevious, log, { ran }) {
+    if (!hadPrevious) {
+      log.line('▸ nothing ran before this deploy — nothing to go back to')
+      return false
+    }
+    log.line('▸ rolling back: the previous build and its container')
+    let back = false
+    try {
+      swapSlots(dirs)
+      back = await restorePreviousContainer(engine, name)
+      if (back) log.line('▸ the previous version runs again')
+      else if ((await engine.inspectContainer(name))?.State?.Running) log.line('▸ the previous version was never stopped and runs on')
+      else log.line('⚠ no container was kept to go back to — start the app again once it is fixed')
+    } catch (err) {
+      log.line(`✖ could not start the previous version either: ${err.message}`)
+    }
+    if (ran) log.line('⚠ only the app went back — what the new version changed elsewhere (a database migration, files in /data) stays as it left it')
+    return back
+  }
+
+  // The last lines the container wrote, into the deploy log.
+  async _tailInto(engine, name, log) {
+    try {
+      const { out = '', err = '' } = (await engine.tailLogs(name, 20)) ?? {}
+      const lines = [...out.split('\n'), ...err.split('\n')].filter(Boolean)
+      if (lines.length) {
+        log.line('▸ its last output:')
+        for (const line of lines) log.line(`│ ${line}`)
+      }
+    } catch {
+      // no logs to show
+    }
   }
 
   // The new thing is ready — published, or started. Record that it is what
@@ -474,20 +593,37 @@ export class DeployRunner {
   // the files in front of the app with gate_files. See publish.js for why it
   // is never the working tree itself.
   _publish(project, dirs, log) {
+    this._commitPublish(project, this._stagePublish(project, dirs, log), log)
+  }
+
+  // The copy, with what was left out; nothing the gate serves changes yet.
+  _stagePublish(project, dirs, log) {
     const site = project.runtime === 'static'
     log.line(site
       ? `▸ publishing ${project.publish_dir || '.'}`
       : `▸ publishing ${project.publish_dir || '.'} — the harbor gate answers with these files, the app with the rest`)
+    let staged
+    try {
+      staged = stagePublish({ workDir: dirs.work, publishDir: project.publish_dir, target: dirs.public })
+    } catch (err) {
+      throw new DeployError(err.message)
+    }
+    if (staged.symlinks) log.line(`▸ left out ${staged.symlinks} symlink${staged.symlinks === 1 ? '' : 's'} — links are never published`)
+    if (staged.hidden) log.line(`▸ left out ${staged.hidden} dot-file${staged.hidden === 1 ? '' : 's'}/director${staged.hidden === 1 ? 'y' : 'ies'}`)
+    return staged
+  }
+
+  // The swap: from here the gate serves the new files.
+  _commitPublish(project, staged, log) {
+    const site = project.runtime === 'static'
     let result
     try {
-      result = publishStatic({ workDir: dirs.work, publishDir: project.publish_dir, target: dirs.public })
+      result = staged.commit()
     } catch (err) {
       throw new DeployError(err.message)
     }
     const kb = Math.max(1, Math.round(result.bytes / 1024))
     log.line(`▸ published ${result.files} file${result.files === 1 ? '' : 's'} (${kb} kB)`)
-    if (result.symlinks) log.line(`▸ left out ${result.symlinks} symlink${result.symlinks === 1 ? '' : 's'} — links are never published`)
-    if (result.hidden) log.line(`▸ left out ${result.hidden} dot-file${result.hidden === 1 ? '' : 's'}/director${result.hidden === 1 ? 'y' : 'ies'}`)
     if (result.carried) log.line(`▸ kept ${result.carried} hashed asset${result.carried === 1 ? '' : 's'} of the previous build, for pages that are still open`)
     if (site && !result.hasIndex) log.line('⚠ no index.html at the top of the published directory — the site root will be a 404')
     if (!project.subdomain) log.line(`⚠ no subdomain set — ${site ? 'the site is published' : 'the files are published'} but not reachable until it has one (Rigging)`)

@@ -181,7 +181,9 @@ last step in a panel-user shell instead: `sudo su - skeppa`, then
 `export XDG_RUNTIME_DIR=/run/user/$(id -u)` first — without it `systemctl --user` cannot
 find the bus, which is also why running it straight from `su` fails.
 
-Rootless Docker works too — its socket is wire-compatible; point `CONTAINER_SOCKET` at it.
+Podman 3.0 or newer (check with `podman --version`, as the panel user): a deploy sets the
+replaced container aside by renaming it, which older engines cannot do. Rootless Docker works
+too — its socket is wire-compatible; point `CONTAINER_SOCKET` at it.
 
 ### Running apps in containers
 
@@ -201,6 +203,27 @@ limit** becomes a hard engine cap — past it the app is OOM-killed and restarte
 crashes one project instead of starving the server. The log view keeps a **Previous** tab with
 the tail of the container the last deploy replaced — the post-mortem for "it crashed and then
 I deployed".
+
+**A deploy never builds under the running app.** A container (or static) project has two
+build places: `source/`, what runs, and `source.next/`, where the deploy fetches and builds.
+A build that fails changes nothing the app sees — not even after a restart. One that works is
+swapped in by renaming the two, and the app's container is recreated on it; the image is
+pulled or built *before* the old container is stopped. The deploy then waits for the new
+version to answer on its port (any HTTP status counts) for up to its **Start check**
+(Runtime → Resources, 30 s by default). The old container is only stopped and set aside
+meanwhile. If anything fails after the swap — the image, the start, the check — the deploy
+fails, the last lines the new version printed go into the log, the previous build goes back
+into `source/` and the old container is started again exactly as it was, gate files included
+(they go live only once the app is up). Only the
+app's files go back: a database migration the new version ran stays done. The cost is one
+more copy of the checkout, `node_modules` and the build on disk per project; anything the app
+needs to keep belongs in `/data`. pm2 projects, the panel among them, still build in place.
+
+During the swap itself the harbor gate holds requests instead of answering 502: it keeps
+trying the port for up to 10 s, so a visitor waits a second or two. A request the app never
+received is retried whatever its method; once the port accepts connections but the app is not
+listening yet, only `GET`/`HEAD` are. The flip side: an app that is really down makes each
+request wait those 10 s before the 502.
 
 One trade-off to know: the engine stores a created container's spec — ENV included — under
 `~/.local/share/containers` (panel-user-only permissions). Exclude that directory from backups,

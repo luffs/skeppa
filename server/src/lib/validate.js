@@ -95,7 +95,7 @@ export function slugify(name) {
 }
 
 // Collects field errors for a project payload; returns {} when everything is valid.
-export function validateProject({ name, repo_full_name, git_url, branch, pm2_name, cwd, deploy_script, start_command, build_image, run_image, runtime, subdomain, port, memory_mb, network_profile, host_access, networks, publish_dir }) {
+export function validateProject({ name, repo_full_name, git_url, branch, pm2_name, cwd, deploy_script, start_command, build_image, run_image, runtime, subdomain, port, memory_mb, start_timeout, network_profile, host_access, networks, publish_dir }) {
   const errors = {}
   if (typeof name !== 'string' || !name.trim()) errors.name = 'name is required'
   // A project is GitHub-App-backed (owner/repo) or plain-git (https URL) —
@@ -122,6 +122,9 @@ export function validateProject({ name, repo_full_name, git_url, branch, pm2_nam
   if (port != null && !isValidPort(port)) errors.port = 'must be a port between 1 and 65535'
   if (memory_mb != null && !(Number.isInteger(memory_mb) && memory_mb >= 16 && memory_mb <= 1024 * 1024)) {
     errors.memory_mb = 'must be a whole number of megabytes, 16 or more'
+  }
+  if (start_timeout != null && !(Number.isInteger(start_timeout) && start_timeout >= 5 && start_timeout <= 600)) {
+    errors.start_timeout = 'must be a whole number of seconds, 5 to 600'
   }
   if (network_profile != null && !NETWORK_PROFILES.includes(network_profile)) {
     errors.network_profile = `must be one of ${NETWORK_PROFILES.join(', ')}`

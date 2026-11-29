@@ -57,6 +57,13 @@
       <input :value="memoryMb" class="code narrow-input" placeholder="unlimited" @input="$emit('update:memoryMb', $event.target.value)" />
       <FieldError :errors="errors" name="memory_mb" />
       <p class="hint">A hard cap: past it the app is killed and restarted, instead of starving the server.</p>
+      <label>Start check <span class="soft">(seconds)</span></label>
+      <input :value="startTimeout" class="code narrow-input" placeholder="30" @input="$emit('update:startTimeout', $event.target.value)" />
+      <FieldError :errors="errors" name="start_timeout" />
+      <p class="hint">
+        How long a deploy waits for the new version to answer on its port. If it doesn't, the deploy fails and the
+        previous build is started again — its files only; a database migration stays done.
+      </p>
     </section>
 
     <section class="section-part">
@@ -163,6 +170,7 @@ export default {
     runImage: { type: String, default: '' },
     pm2Name: { type: String, default: '' },
     memoryMb: { type: [String, Number], default: '' },
+    startTimeout: { type: [String, Number], default: '' },
     networkProfile: { type: String, default: 'open' },
     hostAccess: { type: Boolean, default: false },
     networks: { type: String, default: '' },
@@ -182,7 +190,7 @@ export default {
     // The server's field errors, each shown under its field (FieldError).
     errors: { type: Object, default: () => ({}) },
   },
-  emits: ['update:runtime', 'update:startCommand', 'update:runImage', 'update:pm2Name', 'update:memoryMb',
+  emits: ['update:runtime', 'update:startCommand', 'update:runImage', 'update:pm2Name', 'update:memoryMb', 'update:startTimeout',
     'update:networkProfile', 'update:hostAccess', 'update:networks', 'update:mounts', 'update:publishDir',
     'update:spaFallback', 'use-static'],
   computed: {

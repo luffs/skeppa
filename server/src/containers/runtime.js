@@ -1,7 +1,7 @@
 import { posix, join } from 'node:path'
 import { mkdirSync, writeFileSync, chmodSync } from 'node:fs'
 import { createContainerClient } from './client.js'
-import { createContainerEnsuringImage } from './images.js'
+import { createContainerEnsuringImage, materializeImage } from './images.js'
 import { projectEngineNetworks, ensureProjectNetworks } from './networks.js'
 import { tailFile } from '../lib/tail.js'
 import { mountBinds } from '../lib/mounts.js'
@@ -85,10 +85,17 @@ export function appContainerSpec(config, project, dirs, env, mounts = []) {
   }
 }
 
+// Where a deploy keeps the container it replaced until the new one is up:
+// stopped, with its own spec and ENV, to be started again as it was.
+export const previousContainerName = name => `${name}-previous`
+
 // Remove-and-create: containers are disposable, the DB + shared/ carry all
 // state. A missing image is pulled — or, for Shipyard-managed refs when `db`
 // is given, rebuilt from its stored Containerfile. Returns the container id.
-export async function recreateAppContainer({ config, project, dirs, env, onLine = () => {}, client = null, db = null }) {
+// `keepPrevious` (a deploy): the old container is stopped and renamed to
+// previousContainerName instead of removed — restorePreviousContainer starts
+// it again, dropPreviousContainer removes it once the new one is up.
+export async function recreateAppContainer({ config, project, dirs, env, onLine = () => {}, client = null, db = null, keepPrevious = false }) {
   const engine = client ?? createContainerClient({ socketPath: config.containerSocket })
   const name = appContainerName(project.slug)
   // Before anything is stopped: a mount that cannot be made refuses the
@@ -97,8 +104,17 @@ export async function recreateAppContainer({ config, project, dirs, env, onLine 
   const spec = appContainerSpec(config, project, dirs, env, mounts)
   mkdirSync(dirs.shared, { recursive: true })
 
+  // One an interrupted deploy left aside is no previous version of what runs
+  // now: gone before anything can fail, so a put-back never starts it.
+  if (keepPrevious) await engine.removeContainer(previousContainerName(name))
   // Convoy networks the spec names must exist before the create call.
   await ensureProjectNetworks(engine, project)
+  // So must the image: a pull or a Shipyard build can take minutes, and the
+  // app that runs now keeps serving meanwhile instead of being stopped first.
+  // A failure here leaves it running.
+  if (engine.hasImage && !(await engine.hasImage(spec.Image))) {
+    await materializeImage({ engine, image: spec.Image, db, onLine })
+  }
   await capturePreviousLogs(engine, name, dirs, onLine)
   // Stopped before it is removed: a forced remove kills the app outright,
   // where a stop sends SIGTERM and gives it its grace period first. One that
@@ -108,10 +124,39 @@ export async function recreateAppContainer({ config, project, dirs, env, onLine 
   } catch (err) {
     if (err.status !== 404) onLine(`⚠ the previous container did not stop cleanly: ${err.message}`)
   }
-  await engine.removeContainer(name)
+  if (keepPrevious) {
+    try {
+      await engine.renameContainer(name, previousContainerName(name))
+    } catch (err) {
+      // 404: nothing ran before, nothing to keep. Anything else (an engine
+      // that cannot rename): the deploy goes on the old way, without a
+      // container to go back to — never stuck with the old one stopped.
+      if (err.status !== 404) {
+        onLine(`⚠ could not set the previous container aside (${err.message}) — removed instead; a failed start cannot bring it back`)
+        await engine.removeContainer(name)
+      }
+    }
+  } else {
+    await engine.removeContainer(name)
+  }
   const id = await createContainerEnsuringImage({ engine, name, spec, db, onLine })
   await engine.startContainer(id)
   return id
+}
+
+// The container a deploy kept aside, back under its own name and started:
+// whatever the new one was is removed first. false when none was kept.
+export async function restorePreviousContainer(engine, name) {
+  const previous = previousContainerName(name)
+  if (!(await engine.inspectContainer(previous))) return false
+  await engine.removeContainer(name)
+  await engine.renameContainer(previous, name)
+  await engine.startContainer(name)
+  return true
+}
+
+export async function dropPreviousContainer(engine, name) {
+  await engine.removeContainer(previousContainerName(name))
 }
 
 // One raw CPU reading from a stats sample, for live/cpumeter.js to turn into

@@ -20,7 +20,7 @@ import { parseMounts, formatMounts, mountsProblem } from '../lib/mounts.js'
 
 const PROJECT_COLUMNS =
   'id, slug, name, repo_full_name, git_url, branch, deploy_script, build_image, run_image, runtime, pm2_name, start_command, cwd, ' +
-  'auto_deploy, write_env_file, build_env, subdomain, port, memory_mb, network_profile, host_access, networks, publish_dir, spa_fallback, gate_files, mounts, deployed_runtime, group_id, head_sha, head_message, head_pushed_at, created_at'
+  'auto_deploy, write_env_file, build_env, subdomain, port, memory_mb, start_timeout, network_profile, host_access, networks, publish_dir, spa_fallback, gate_files, mounts, deployed_runtime, group_id, head_sha, head_message, head_pushed_at, created_at'
 
 const DEFAULT_LOG_LINES = 200
 const MAX_LOG_LINES = 2000
@@ -182,6 +182,7 @@ export function projectRoutes({ db, config, liveState, runner, poller, github, p
       subdomain: normalizeSubdomain(body.subdomain),
       port: normalizeNumber(body.port),
       memory_mb: normalizeNumber(body.memory_mb),
+      start_timeout: normalizeNumber(body.start_timeout) ?? 30,
       network_profile: body.network_profile ?? 'open',
       host_access: body.host_access ? 1 : 0,
       networks: typeof body.networks === 'string' ? body.networks.trim() : '',
@@ -247,12 +248,12 @@ export function projectRoutes({ db, config, liveState, runner, poller, github, p
       db.query('SELECT 1 FROM projects WHERE pm2_name = ?').get(n))
 
     const { lastInsertRowid } = db.query(
-      `INSERT INTO projects (slug, name, owner_id, repo_full_name, git_url, branch, deploy_script, build_image, run_image, runtime, pm2_name, start_command, cwd, auto_deploy, write_env_file, build_env, subdomain, port, memory_mb, network_profile, host_access, networks, publish_dir, spa_fallback, gate_files, mounts, group_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO projects (slug, name, owner_id, repo_full_name, git_url, branch, deploy_script, build_image, run_image, runtime, pm2_name, start_command, cwd, auto_deploy, write_env_file, build_env, subdomain, port, memory_mb, start_timeout, network_profile, host_access, networks, publish_dir, spa_fallback, gate_files, mounts, group_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(slug, project.name, project.owner_id, project.repo_full_name, project.git_url, project.branch, project.deploy_script,
           project.build_image, project.run_image, project.runtime, project.pm2_name, project.start_command,
           project.cwd, project.auto_deploy, project.write_env_file, project.build_env, project.subdomain, project.port,
-          project.memory_mb, project.network_profile, project.host_access, project.networks,
+          project.memory_mb, project.start_timeout, project.network_profile, project.host_access, project.networks,
           project.publish_dir, project.spa_fallback, project.gate_files, project.mounts, project.group_id)
     const id = Number(lastInsertRowid)
     if (project.port == null) {
@@ -294,6 +295,7 @@ export function projectRoutes({ db, config, liveState, runner, poller, github, p
       subdomain: 'subdomain' in body ? normalizeSubdomain(body.subdomain) : project.subdomain,
       port: 'port' in body ? normalizeNumber(body.port) : project.port,
       memory_mb: 'memory_mb' in body ? normalizeNumber(body.memory_mb) : project.memory_mb,
+      start_timeout: 'start_timeout' in body ? (normalizeNumber(body.start_timeout) ?? 30) : project.start_timeout,
       network_profile: 'network_profile' in body ? body.network_profile : (project.network_profile ?? 'open'),
       host_access: 'host_access' in body ? (body.host_access ? 1 : 0) : project.host_access,
       networks: 'networks' in body ? (typeof body.networks === 'string' ? body.networks.trim() : '') : project.networks,
@@ -340,11 +342,11 @@ export function projectRoutes({ db, config, liveState, runner, poller, github, p
 
     db.query(
       `UPDATE projects SET name = ?, repo_full_name = ?, branch = ?, deploy_script = ?, build_image = ?, run_image = ?, runtime = ?,
-         start_command = ?, pm2_name = ?, cwd = ?, auto_deploy = ?, write_env_file = ?, build_env = ?, subdomain = ?, port = ?, memory_mb = ?,
+         start_command = ?, pm2_name = ?, cwd = ?, auto_deploy = ?, write_env_file = ?, build_env = ?, subdomain = ?, port = ?, memory_mb = ?, start_timeout = ?,
          network_profile = ?, host_access = ?, networks = ?, git_url = ?, publish_dir = ?, spa_fallback = ?, gate_files = ?, mounts = ?, group_id = ? WHERE id = ?`
     ).run(merged.name, merged.repo_full_name, merged.branch, merged.deploy_script, merged.build_image,
           merged.run_image, merged.runtime, merged.start_command, merged.pm2_name, merged.cwd, merged.auto_deploy,
-          merged.write_env_file, merged.build_env, merged.subdomain, merged.port, merged.memory_mb,
+          merged.write_env_file, merged.build_env, merged.subdomain, merged.port, merged.memory_mb, merged.start_timeout,
           merged.network_profile, merged.host_access, merged.networks, merged.git_url,
           merged.publish_dir, merged.spa_fallback, merged.gate_files, merged.mounts, merged.group_id, project.id)
     if (liveState.projects[project.id]) {

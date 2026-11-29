@@ -149,7 +149,17 @@ function gateFilesHandlers(root, port, spaFallback = false) {
   }]
 }
 
-const proxyTo = port => ({ handler: 'reverse_proxy', upstreams: [{ dial: `localhost:${port}` }] })
+// A deploy swaps the container (stop, start, the app comes up): for those
+// seconds the port refuses. The gate waits that out instead of answering 502
+// at once — it keeps trying the port for up to GATE_TRY_DURATION. A refused
+// connection never reached the app, so it is retried for any method. The
+// cost: an app that is really down makes each request wait that long first.
+export const GATE_TRY_DURATION = '10s'
+const proxyTo = port => ({
+  handler: 'reverse_proxy',
+  upstreams: [{ dial: `localhost:${port}` }],
+  load_balancing: { try_duration: GATE_TRY_DURATION, try_interval: '250ms' },
+})
 
 // `caddy version` prints e.g. "v2.8.4 h1:…" (distro builds may drop the v).
 // null when there is nothing recognizable — a dev build, say.
