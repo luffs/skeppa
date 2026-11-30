@@ -147,6 +147,7 @@
         :extra-hosts="form.extra_hosts ?? ''" @update:extra-hosts="set('extra_hosts', $event)"
         :host-dir="form.host_dir ?? ''" @update:host-dir="set('host_dir', $event)"
         :shared-dir="form.shared_dir ?? ''" @update:shared-dir="set('shared_dir', $event)"
+        :publish-dir="form.publish_dir ?? ''"
         :subdomain="form.subdomain"
         :handle="handle"
         :domain="domain"
