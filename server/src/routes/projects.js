@@ -1,7 +1,7 @@
 import { Hono } from 'hono'
 import { existsSync } from 'node:fs'
 import { encrypt, decrypt } from '../lib/crypto.js'
-import { slugify, validateProject, SLUG_RE, ENV_KEY_RE, PM2_ACTIONS, APEX } from '../lib/validate.js'
+import { slugify, validateProject, isValidCwd, SLUG_RE, ENV_KEY_RE, PM2_ACTIONS, APEX } from '../lib/validate.js'
 import { projectDefaults, getProjectInfo } from '../live/state.js'
 import { syncManagedImages } from '../live/images.js'
 import * as realPm2 from '../deploy/pm2.js'
@@ -17,10 +17,11 @@ import { readSourcePath, openSourceDownload, SourceFileError } from '../lib/sour
 import { proxySettings } from '../proxy/index.js'
 import { PROXY_PM2_NAME, isReservedPm2Name } from '../lib/runtime.js'
 import { parseMounts, formatMounts, mountsProblem } from '../lib/mounts.js'
+import { parseHosts, formatHosts, normalizeDir, projectHosts } from '../lib/hosts.js'
 
 const PROJECT_COLUMNS =
   'id, slug, name, repo_full_name, git_url, branch, deploy_script, build_image, run_image, runtime, pm2_name, start_command, cwd, ' +
-  'auto_deploy, write_env_file, build_env, subdomain, port, memory_mb, start_timeout, network_profile, host_access, networks, publish_dir, spa_fallback, gate_files, mounts, deployed_runtime, group_id, head_sha, head_message, head_pushed_at, created_at'
+  'auto_deploy, write_env_file, build_env, subdomain, port, memory_mb, start_timeout, network_profile, host_access, networks, publish_dir, spa_fallback, gate_files, extra_hosts, host_dir, shared_dir, mounts, deployed_runtime, group_id, head_sha, head_message, head_pushed_at, created_at'
 
 const DEFAULT_LOG_LINES = 200
 const MAX_LOG_LINES = 2000
@@ -116,23 +117,48 @@ export function projectRoutes({ db, config, liveState, runner, poller, github, p
     return u && u.role === 'tenant' ? u.domain || u.handle || '' : ''
   }
 
-  const routingConflicts = ({ subdomain, port, owner_id }, excludeId = -1) => {
+  const routingConflicts = ({ subdomain, port, owner_id, extra_hosts = '' }, excludeId = -1) => {
     const errors = {}
+    // Every name of every other project in the namespace, its extra ones
+    // included: a name is routed once, whichever field it was written in.
+    const taken = ns => new Set(
+      db.query('SELECT owner_id, subdomain, host_dir, extra_hosts FROM projects WHERE subdomain IS NOT NULL AND id != ?')
+        .all(excludeId)
+        .filter(row => namespaceOf(row.owner_id) === ns)
+        .flatMap(row => projectHosts(row).map(h => h.subdomain)))
     // '@' is the root of the owner's namespace: the base domain itself for an
     // admin's project, a tenant's own domain — a handle has no root to offer.
     const owner = subdomain === APEX ? ownerOf(owner_id) : null
     if (owner?.role === 'tenant' && !owner.domain) {
       errors.subdomain = 'the apex needs a domain of your own — the admin sets it under Rigging → Crew'
     } else if (subdomain != null) {
-      const ns = namespaceOf(owner_id)
-      const clash = db.query('SELECT owner_id FROM projects WHERE subdomain = ? AND id != ?')
-        .all(subdomain, excludeId)
-        .some(row => namespaceOf(row.owner_id) === ns)
-      if (clash) errors.subdomain = 'subdomain already routed'
+      const names = taken(namespaceOf(owner_id))
+      if (names.has(subdomain)) errors.subdomain = 'subdomain already routed'
+      const clash = parseHosts(extra_hosts).hosts.find(h => names.has(h.subdomain))
+      if (clash) errors.extra_hosts = `"${clash.subdomain}" is already routed`
     }
     if (port != null &&
         db.query('SELECT 1 FROM projects WHERE port = ? AND id != ?').get(port, excludeId)) {
       errors.port = 'port already used by another project'
+    }
+    return errors
+  }
+
+  // The extra names and the snapshot folders, as stored — or why not. The
+  // names ride on the project's own route, so they need its subdomain, and
+  // none of them repeats it.
+  const hostFields = (project, body, before = {}) => {
+    const errors = {}
+    const text = 'extra_hosts' in body ? (typeof body.extra_hosts === 'string' ? body.extra_hosts : '') : (before.extra_hosts ?? '')
+    const { hosts, error } = parseHosts(text)
+    project.extra_hosts = error ? text.trim() : formatHosts(hosts)
+    if (error) errors.extra_hosts = error
+    else if (hosts.length && project.subdomain == null) errors.extra_hosts = 'set the subdomain first — these names are routed with it'
+    else if (hosts.some(h => h.subdomain === project.subdomain)) errors.extra_hosts = `"${project.subdomain}" is the subdomain already`
+    for (const key of ['host_dir', 'shared_dir']) {
+      project[key] = key in body ? normalizeDir(body[key]) : (before[key] ?? '')
+      // Reaches the gate's file server as a path inside the snapshot.
+      if (!isValidCwd(project[key])) errors[key] = 'must be a safe relative path'
     }
     return errors
   }
@@ -204,7 +230,9 @@ export function projectRoutes({ db, config, liveState, runner, poller, github, p
     // is an internal label derived from the project name — never an input,
     // so nobody can point a project at a process that is not theirs.
     if (project.runtime !== 'pm2') project.pm2_name = slugify(body.name ?? '')
-    const errors = { ...validateProject(project), ...routingConflicts(project) }
+    const errors = { ...validateProject(project), ...hostFields(project, body) }
+    // A name that cannot be read is not also looked up as taken.
+    Object.assign(errors, { ...routingConflicts(project), ...errors })
     const mounts = mountsField(body.mounts, { tenant })
     project.mounts = mounts.value
     if (mounts.error) errors.mounts = mounts.error
@@ -248,13 +276,14 @@ export function projectRoutes({ db, config, liveState, runner, poller, github, p
       db.query('SELECT 1 FROM projects WHERE pm2_name = ?').get(n))
 
     const { lastInsertRowid } = db.query(
-      `INSERT INTO projects (slug, name, owner_id, repo_full_name, git_url, branch, deploy_script, build_image, run_image, runtime, pm2_name, start_command, cwd, auto_deploy, write_env_file, build_env, subdomain, port, memory_mb, start_timeout, network_profile, host_access, networks, publish_dir, spa_fallback, gate_files, mounts, group_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO projects (slug, name, owner_id, repo_full_name, git_url, branch, deploy_script, build_image, run_image, runtime, pm2_name, start_command, cwd, auto_deploy, write_env_file, build_env, subdomain, port, memory_mb, start_timeout, network_profile, host_access, networks, publish_dir, spa_fallback, gate_files, extra_hosts, host_dir, shared_dir, mounts, group_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(slug, project.name, project.owner_id, project.repo_full_name, project.git_url, project.branch, project.deploy_script,
           project.build_image, project.run_image, project.runtime, project.pm2_name, project.start_command,
           project.cwd, project.auto_deploy, project.write_env_file, project.build_env, project.subdomain, project.port,
           project.memory_mb, project.start_timeout, project.network_profile, project.host_access, project.networks,
-          project.publish_dir, project.spa_fallback, project.gate_files, project.mounts, project.group_id)
+          project.publish_dir, project.spa_fallback, project.gate_files, project.extra_hosts, project.host_dir, project.shared_dir,
+          project.mounts, project.group_id)
     const id = Number(lastInsertRowid)
     if (project.port == null) {
       project.port = autoPort(db, id)
@@ -312,7 +341,8 @@ export function projectRoutes({ db, config, liveState, runner, poller, github, p
     // The pm2 name is an input only while the project is a pm2 process;
     // otherwise it stays what it was, whatever the request says.
     if (merged.runtime !== 'pm2') merged.pm2_name = project.pm2_name
-    const errors = { ...validateProject(merged), ...routingConflicts(merged, project.id) }
+    const errors = { ...validateProject(merged), ...hostFields(merged, body, project) }
+    Object.assign(errors, { ...routingConflicts(merged, project.id), ...errors })
     // Only a change is checked: a pier that was fine stays fine.
     const pierProblem = merged.group_id !== project.group_id ? groupError(merged.group_id, project.owner_id) : ''
     if (pierProblem) errors.group_id = pierProblem
@@ -343,12 +373,14 @@ export function projectRoutes({ db, config, liveState, runner, poller, github, p
     db.query(
       `UPDATE projects SET name = ?, repo_full_name = ?, branch = ?, deploy_script = ?, build_image = ?, run_image = ?, runtime = ?,
          start_command = ?, pm2_name = ?, cwd = ?, auto_deploy = ?, write_env_file = ?, build_env = ?, subdomain = ?, port = ?, memory_mb = ?, start_timeout = ?,
-         network_profile = ?, host_access = ?, networks = ?, git_url = ?, publish_dir = ?, spa_fallback = ?, gate_files = ?, mounts = ?, group_id = ? WHERE id = ?`
+         network_profile = ?, host_access = ?, networks = ?, git_url = ?, publish_dir = ?, spa_fallback = ?, gate_files = ?,
+         extra_hosts = ?, host_dir = ?, shared_dir = ?, mounts = ?, group_id = ? WHERE id = ?`
     ).run(merged.name, merged.repo_full_name, merged.branch, merged.deploy_script, merged.build_image,
           merged.run_image, merged.runtime, merged.start_command, merged.pm2_name, merged.cwd, merged.auto_deploy,
           merged.write_env_file, merged.build_env, merged.subdomain, merged.port, merged.memory_mb, merged.start_timeout,
           merged.network_profile, merged.host_access, merged.networks, merged.git_url,
-          merged.publish_dir, merged.spa_fallback, merged.gate_files, merged.mounts, merged.group_id, project.id)
+          merged.publish_dir, merged.spa_fallback, merged.gate_files, merged.extra_hosts, merged.host_dir, merged.shared_dir,
+          merged.mounts, merged.group_id, project.id)
     if (liveState.projects[project.id]) {
       liveState.projects[project.id].info = getProjectInfo(db, project.id)
     }
@@ -364,7 +396,8 @@ export function projectRoutes({ db, config, liveState, runner, poller, github, p
     // nothing in it matches and the app answers everything, as before.
     if (merged.subdomain !== project.subdomain || merged.port !== project.port ||
         merged.runtime !== project.runtime || merged.spa_fallback !== project.spa_fallback ||
-        merged.gate_files !== project.gate_files) await applyProxy()
+        merged.gate_files !== project.gate_files || merged.extra_hosts !== (project.extra_hosts ?? '') ||
+        merged.host_dir !== (project.host_dir ?? '') || merged.shared_dir !== (project.shared_dir ?? '')) await applyProxy()
     return c.json(getProject(project.id))
   })
 

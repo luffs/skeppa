@@ -2,6 +2,7 @@ import { routedHost, proxySettings } from '../proxy/index.js'
 import { projectEngineNetworks } from '../containers/networks.js'
 import { getProjectInfo } from '../live/state.js'
 import { APEX } from './validate.js'
+import { projectHosts } from './hosts.js'
 
 // Moving every project of one crew member to another — what Crew offers
 // before removing someone who still owns projects.
@@ -74,17 +75,25 @@ export async function planReassign({ db, github = null }, from, to) {
       refuse(`sits at the root of ${root || 'its owner’s domain'}, and ${to.username} has no domain of their own`)
       continue
     }
-    if (p.subdomain && namespace(from) !== namespace(to)) {
-      const clash = db.query(
-        `SELECT p.name, u.role, u.handle, u.domain FROM projects p LEFT JOIN users u ON u.id = p.owner_id
-         WHERE p.subdomain = ? AND (p.owner_id IS NULL OR p.owner_id != ?)`
-      ).all(p.subdomain, from.id).find(row => namespace(row) === namespace(to))
-      if (clash) refuse(`its subdomain "${p.subdomain}" is already routed for ${to.username} by ${clash.name}`)
+    // Every name it is routed under counts, the extra ones (extra_hosts) too.
+    const names = projectHosts(p).map(h => h.subdomain)
+    if (names.length && namespace(from) !== namespace(to)) {
+      const theirs = db.query(
+        `SELECT p.name, p.subdomain, p.host_dir, p.extra_hosts, u.role, u.handle, u.domain
+         FROM projects p LEFT JOIN users u ON u.id = p.owner_id
+         WHERE p.subdomain IS NOT NULL AND (p.owner_id IS NULL OR p.owner_id != ?)`
+      ).all(from.id).filter(row => namespace(row) === namespace(to))
+      for (const name of names) {
+        const clash = theirs.find(row => projectHosts(row).some(h => h.subdomain === name))
+        if (clash) refuse(`its ${name === p.subdomain ? 'subdomain' : 'name'} "${name}" is already routed for ${to.username} by ${clash.name}`)
+      }
     }
-    if (baseDomain && p.subdomain) {
-      const before = routedHost(asOwnedBy(p, from), baseDomain)
-      const after = routedHost(asOwnedBy(p, to), baseDomain)
-      if (before !== after) changes.push({ project: p.name, kind: 'address', before: `https://${before}`, after: `https://${after}` })
+    if (baseDomain) {
+      for (const name of names) {
+        const before = routedHost({ ...asOwnedBy(p, from), subdomain: name }, baseDomain)
+        const after = routedHost({ ...asOwnedBy(p, to), subdomain: name }, baseDomain)
+        if (before !== after) changes.push({ project: p.name, kind: 'address', before: `https://${before}`, after: `https://${after}` })
+      }
     }
 
     // Tenant convoys are namespaced by handle; a running container keeps its

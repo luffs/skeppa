@@ -1,4 +1,4 @@
-import { rmSync } from 'node:fs'
+import { rmSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { resolveShell, scriptEnvBase } from '../lib/shell.js'
 import { projectDefaults, getProjectInfo, getRecentDeployments } from '../live/state.js'
@@ -12,6 +12,7 @@ import * as realPm2 from './pm2.js'
 import { createContainerClient } from '../containers/client.js'
 import { appContainerName, recreateAppContainer, restorePreviousContainer, dropPreviousContainer } from '../containers/runtime.js'
 import { isReservedPm2Name } from '../lib/runtime.js'
+import { projectHosts } from '../lib/hosts.js'
 import { renameSlug } from './rename.js'
 
 // Hold a project's queue while clone() runs git, or renameSlug() moves the
@@ -625,8 +626,15 @@ export class DeployRunner {
     const kb = Math.max(1, Math.round(result.bytes / 1024))
     log.line(`▸ published ${result.files} file${result.files === 1 ? '' : 's'} (${kb} kB)`)
     if (result.carried) log.line(`▸ kept ${result.carried} hashed asset${result.carried === 1 ? '' : 's'} of the previous build, for pages that are still open`)
-    if (site && !result.hasIndex) log.line('⚠ no index.html at the top of the published directory — the site root will be a 404')
+    if (site && !result.hasIndex && !project.host_dir) log.line('⚠ no index.html at the top of the published directory — the site root will be a 404')
     if (!project.subdomain) log.line(`⚠ no subdomain set — ${site ? 'the site is published' : 'the files are published'} but not reachable until it has one (Rigging)`)
+    // A name that reads a folder the build did not make answers with nothing
+    // of its own (the app, or a 404 for a site) — worth a line in the log.
+    for (const dir of new Set([...projectHosts(project).map(h => h.dir), project.shared_dir ?? ''])) {
+      if (dir && !existsSync(join(this.config.appsDir, project.slug, 'public', dir))) {
+        log.line(`⚠ no ${dir}/ in the published files — what Rigging routes there has nothing to read`)
+      }
+    }
   }
 
   // A container left behind after a container → pm2 runtime switch would keep

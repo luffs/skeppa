@@ -251,7 +251,7 @@ const FORM_FIELDS = [
   'name', 'group_id', 'git_url', 'repo_full_name', 'branch', 'auto_deploy', 'runtime', 'start_command',
   'build_image', 'run_image', 'pm2_name', 'memory_mb', 'start_timeout', 'network_profile', 'host_access', 'networks', 'mounts',
   'publish_dir', 'spa_fallback', 'gate_files', 'deploy_script', 'cwd', 'build_env', 'write_env_file',
-  'subdomain', 'port',
+  'subdomain', 'port', 'extra_hosts', 'host_dir', 'shared_dir',
 ]
 const DISCARD = 'You have unsaved changes in Rigging. Leave them behind?'
 // What a save alone does not put into effect — the next deploy does. The
@@ -662,6 +662,9 @@ export default {
         publish_dir: p.publish_dir ?? 'dist',
         spa_fallback: !!p.spa_fallback,
         gate_files: !!p.gate_files,
+        extra_hosts: p.extra_hosts ?? '',
+        host_dir: p.host_dir ?? '',
+        shared_dir: p.shared_dir ?? '',
         group_id: p.group_id ?? '', // absent on the wire when at no pier
       }
     },

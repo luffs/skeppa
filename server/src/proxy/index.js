@@ -9,6 +9,7 @@ import { mkdirSync, writeFileSync, renameSync, rmSync, statSync } from 'node:fs'
 import { getSetting } from '../db/settings.js'
 import { startOrReload, describe, deleteProcess } from '../deploy/pm2.js'
 import { APEX } from '../lib/validate.js'
+import { projectHosts } from '../lib/hosts.js'
 import { PROXY_PM2_NAME } from '../lib/runtime.js'
 import { HASHED_ASSET_PATTERN } from '../deploy/publish.js'
 import { systemEnvBase } from '../lib/shell.js'
@@ -27,7 +28,7 @@ export function proxyRouteRows(db) {
   return db.query(
     // The route follows what is deployed, not what the form says: a project
     // switched to static keeps its proxy route until a deploy has published.
-    `SELECT p.id, p.name, p.slug, p.subdomain, p.port, p.spa_fallback, p.gate_files,
+    `SELECT p.id, p.name, p.slug, p.subdomain, p.port, p.spa_fallback, p.gate_files, p.extra_hosts, p.host_dir, p.shared_dir,
             CASE WHEN p.deployed_runtime != '' THEN p.deployed_runtime ELSE p.runtime END AS runtime,
             COALESCE(u.role, '') AS owner_role, COALESCE(u.handle, '') AS owner_handle, COALESCE(u.domain, '') AS owner_domain,
             COALESCE(u.username, '') AS owner_username
@@ -89,8 +90,12 @@ function fileRoutes(root) {
 // a path that is no file is answered with index.html (the Caddyfile's
 // `try_files {path} /index.html`), which is what a client-side router needs
 // for a reload on /about to work.
-function staticHandlers(root, spaFallback) {
-  const routes = []
+//
+// `shared` (projects.shared_dir) is a second folder of the snapshot, read
+// when the host's own folder has no such file — what several sites of one
+// project have in common. Before the fallback: a shared file is a file.
+function staticHandlers(root, spaFallback, shared = '') {
+  const routes = shared ? [...snapshotRoutes(root), ...snapshotRoutes(shared)] : []
   if (spaFallback) {
     routes.push({
       match: [{ file: { root, try_files: ['{http.request.uri.path}', '/index.html'] } }],
@@ -100,13 +105,31 @@ function staticHandlers(root, spaFallback) {
   return [{ handler: 'subroute', routes: [...routes, ...fileRoutes(root)] }]
 }
 
+// What is in a folder of the snapshot, answered from it: a file by its path,
+// a directory path only when it has an index.html. The file matcher counts a
+// try_files entry ending in / as a directory and any other as a file, hence
+// the two routes. Nothing there, nothing matches, and the request goes on.
+function snapshotRoutes(root, when = {}) {
+  return [
+    {
+      match: [{ ...when, path: ['*/'], file: { root, try_files: ['{http.request.uri.path}index.html'] } }],
+      handle: [{ handler: 'rewrite', uri: '{http.matchers.file.relative}' }, { handler: 'subroute', routes: fileRoutes(root) }],
+      terminal: true,
+    },
+    {
+      match: [{ ...when, not: [{ path: ['*/'] }], file: { root, try_files: ['{http.request.uri.path}'] } }],
+      handle: [{ handler: 'subroute', routes: fileRoutes(root) }],
+      terminal: true,
+    },
+  ]
+}
+
 // An app whose build output the gate serves (projects.gate_files): a GET or
 // HEAD for something that is in the snapshot is a file — a directory path
 // only when it has an index.html, so `/` is the build's index.html — and
 // everything else, every other method included, goes to the app as before.
-// The file matcher counts a try_files entry ending in / as a directory and
-// any other as a file, hence the two routes. With no snapshot (not
-// deployed with the option yet) nothing matches and this is a plain proxy.
+// With no snapshot (not deployed with the option yet) nothing matches and
+// this is a plain proxy.
 //
 // With the SPA fallback on, a page load — a GET/HEAD that accepts text/html —
 // the app answers with a 404 gets the build's index.html instead, so a reload
@@ -114,7 +137,9 @@ function staticHandlers(root, spaFallback) {
 // first: whatever it serves (a login link's redirect, its own pages) stands,
 // and an API call (fetch accepts */*, not text/html) keeps its 404. Paths are
 // never guessed at, so no app prefix has to be configured.
-function gateFilesHandlers(root, port, spaFallback = false) {
+//
+// `shared` is read after the host's own folder, as for a static site.
+function gateFilesHandlers(root, port, spaFallback = false, shared = '') {
   const read = { method: ['GET', 'HEAD'] }
   const pageLoad = spaFallback ? [{
     match: [{ ...read, header: { Accept: ['*text/html*'] } }],
@@ -133,16 +158,8 @@ function gateFilesHandlers(root, port, spaFallback = false) {
   return [{
     handler: 'subroute',
     routes: [
-      {
-        match: [{ ...read, path: ['*/'], file: { root, try_files: ['{http.request.uri.path}index.html'] } }],
-        handle: [{ handler: 'rewrite', uri: '{http.matchers.file.relative}' }, { handler: 'subroute', routes: fileRoutes(root) }],
-        terminal: true,
-      },
-      {
-        match: [{ ...read, not: [{ path: ['*/'] }], file: { root, try_files: ['{http.request.uri.path}'] } }],
-        handle: [{ handler: 'subroute', routes: fileRoutes(root) }],
-        terminal: true,
-      },
+      ...snapshotRoutes(root, read),
+      ...(shared ? snapshotRoutes(shared, read) : []),
       ...pageLoad,
       { handle: [proxyTo(port)] },
     ],
@@ -160,6 +177,33 @@ const proxyTo = port => ({
   upstreams: [{ dial: `localhost:${port}` }],
   load_balancing: { try_duration: GATE_TRY_DURATION, try_interval: '250ms' },
 })
+
+// The gate's routes for one project: its own subdomain and every extra name
+// (projects.extra_hosts). An app without gate files answers them all the
+// same, so that is one route; where the gate serves files, each name reads
+// its own folder of the snapshot (then the shared one), so each is a route.
+export function projectRoutes(p, baseDomain, config = {}) {
+  const hosts = projectHosts(p).map(h => ({ ...h, host: routedHost({ ...p, subdomain: h.subdomain }, baseDomain) }))
+  const site = p.runtime === 'static'
+  if (!site && !p.gate_files) return [{ match: [{ host: hosts.map(h => h.host) }], handle: [proxyTo(p.port)] }]
+  const snapshot = staticRoot(config, p.slug)
+  const shared = p.shared_dir ? join(snapshot, p.shared_dir) : ''
+  return hosts.map(h => {
+    const root = h.dir ? join(snapshot, h.dir) : snapshot
+    return {
+      match: [{ host: [h.host] }],
+      handle: site
+        ? staticHandlers(root, Boolean(p.spa_fallback), shared)
+        : gateFilesHandlers(root, p.port, Boolean(p.spa_fallback), shared),
+    }
+  })
+}
+
+// Every public host of a routed row, its own first — the same names the
+// gate's config is built from.
+export function routedHosts(row, baseDomain) {
+  return projectHosts(row).map(h => routedHost({ ...row, subdomain: h.subdomain }, baseDomain))
+}
 
 // `caddy version` prints e.g. "v2.8.4 h1:…" (distro builds may drop the v).
 // null when there is nothing recognizable — a dev build, say.
@@ -187,14 +231,7 @@ export function buildCaddyConfig(db, config = {}, { trustLoopback = true } = {})
   const { baseDomain, httpPort, adminPort } = proxySettings(db)
   if (!baseDomain) return null
 
-  const routes = proxyRouteRows(db).map(p => ({
-    match: [{ host: [routedHost(p, baseDomain)] }],
-    handle: p.runtime === 'static'
-      ? staticHandlers(staticRoot(config, p.slug), Boolean(p.spa_fallback))
-      : p.gate_files
-        ? gateFilesHandlers(staticRoot(config, p.slug), p.port, Boolean(p.spa_fallback))
-        : [proxyTo(p.port)],
-  }))
+  const routes = proxyRouteRows(db).flatMap(p => projectRoutes(p, baseDomain, config))
   // Unmatched hosts get an explicit 404 instead of caddy's empty default.
   routes.push({
     handle: [{ handler: 'static_response', status_code: 404, body: 'unknown harbor\n' }],
@@ -372,6 +409,8 @@ export function createProxy({
         // The host the gate actually routes — built by the same function as
         // the Caddy config, so a tenant's handle or domain shows as it is.
         host: settings.baseDomain ? routedHost(p, settings.baseDomain) : `${p.subdomain}.…`,
+        // Its other names (projects.extra_hosts), as the gate routes them.
+        more_hosts: settings.baseDomain ? routedHosts(p, settings.baseDomain).slice(1) : [],
         owner: p.owner_username,
         owner_role: p.owner_role,
         // A static route serves files; there is no port to dial.

@@ -142,6 +142,19 @@
           <p class="hint">So a reload on <span class="mono">/about</span> works. API calls still get their 404.</p>
         </div>
       </template>
+      <!-- More subdomains for the same project, last: most have none. -->
+      <HostFields
+        :extra-hosts="form.extra_hosts ?? ''" @update:extra-hosts="set('extra_hosts', $event)"
+        :host-dir="form.host_dir ?? ''" @update:host-dir="set('host_dir', $event)"
+        :shared-dir="form.shared_dir ?? ''" @update:shared-dir="set('shared_dir', $event)"
+        :subdomain="form.subdomain"
+        :handle="handle"
+        :domain="domain"
+        :static-site="form.runtime === 'static'"
+        :gate-files="form.runtime !== 'static' && form.gate_files"
+        :existing="existing"
+        :errors="shown"
+      />
     </CollapseSection>
 
     <!-- Anything the server said about a field no section shows. -->
@@ -158,12 +171,13 @@ import ImagePicker from './ImagePicker.vue'
 import PublishDirField from './PublishDirField.vue'
 import RuntimeFields from './RuntimeFields.vue'
 import RoutingFields from './RoutingFields.vue'
+import HostFields from './HostFields.vue'
 
 // Which section shows which field's error — and opens for it.
 const SOURCE = ['repo_full_name', 'git_url', 'branch', 'name', 'slug', 'group_id']
 const RUNTIME = ['runtime', 'start_command', 'run_image', 'pm2_name', 'memory_mb', 'start_timeout', 'network_profile', 'networks', 'host_access', 'mounts']
 const BUILD = ['build_image', 'deploy_script', 'cwd']
-const ROUTING = ['subdomain', 'port']
+const ROUTING = ['subdomain', 'port', 'extra_hosts', 'host_dir', 'shared_dir']
 // The publish directory is a static site's (Runtime) or an app's gate files' (Routing).
 const KNOWN = new Set([...SOURCE, ...RUNTIME, ...BUILD, ...ROUTING, 'publish_dir'])
 const RUNTIME_NAME = { pm2: 'pm2 process', container: 'container', static: 'static site' }
@@ -173,7 +187,7 @@ const RUNTIME_NAME = { pm2: 'pm2 process', container: 'container', static: 'stat
 // that field is edited, and a folded section holding one opens.
 export default {
   name: 'ProjectFields',
-  components: { BranchSelect, CollapseSection, FieldError, ImagePicker, PierPicker, PublishDirField, RuntimeFields, RoutingFields },
+  components: { BranchSelect, CollapseSection, FieldError, ImagePicker, PierPicker, PublishDirField, RuntimeFields, RoutingFields, HostFields },
   props: {
     form: { type: Object, required: true },
     // Rigging (an existing project) rather than the mooring form.

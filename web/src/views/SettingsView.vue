@@ -368,6 +368,7 @@
         <div v-else class="crew-rows" style="margin-top: 0">
           <div v-for="r in gate.routes" :key="r.project_id" class="crew-row">
             <a :href="`https://${r.host}`" target="_blank" rel="noopener" class="mono" style="font-size: 13px">{{ r.host }}</a>
+            <span v-if="r.more_hosts?.length" class="soft" :title="r.more_hosts.join('\n')">+{{ r.more_hosts.length }}</span>
             <span class="hint">→ {{ r.static ? 'published files' : `${r.files ? 'build files, then ' : ''}localhost:${r.port}` }}</span>
             <span class="spacer"></span>
             <span v-if="r.owner_role === 'tenant'" class="chip">{{ r.owner }}</span>
