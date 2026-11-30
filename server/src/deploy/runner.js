@@ -5,7 +5,7 @@ import { projectDefaults, getProjectInfo, getRecentDeployments } from '../live/s
 import { projectDirs, syncEnvFiles, writeEcosystem, runtimeEnv, decryptedEnv, prepareBuildEnv } from './envfiles.js'
 import { syncRepo } from './git.js'
 import { stagePublish, unpublishStatic } from './publish.js'
-import { usesSlots, buildDirs, swapSlots, dropNextSlot } from './slots.js'
+import { usesSlots, buildDirs, swapSlots, dropNextSlot, seedNextSlot, dropPreviousBuild } from './slots.js'
 import { waitUntilUp } from './healthcheck.js'
 import { runScriptInContainer } from './sandbox.js'
 import * as realPm2 from './pm2.js'
@@ -340,6 +340,10 @@ export class DeployRunner {
       token = await this.github.getInstallationToken(project.repo_full_name)
     }
 
+    // Not from a pm2 process's directory (a switch to a container): a host
+    // process may be writing in it while it is read.
+    if (slotted && project.deployed_runtime !== 'pm2') await this._seedBuild(dirs, log)
+
     // A redeploy goes back to the commit it was asked for, not the branch head.
     const pinned = this.db.query(
       `SELECT commit_sha FROM deployments WHERE id = ? AND "trigger" = 'redeploy'`
@@ -425,6 +429,31 @@ export class DeployRunner {
       log.line('▸ no start command configured, skipping start')
     }
     await this._settle(project, dirs, log)
+    if (slotted) await this._dropPreviousBuild(dirs, log)
+  }
+
+  // The build starts from a copy of what runs (slots.js), so whatever the
+  // last build left in the tree — installed packages, its own cache — is
+  // there for this one. Never a reason to fail: without the copy the deploy
+  // clones afresh and builds everything.
+  async _seedBuild(dirs, log) {
+    try {
+      const seeded = await seedNextSlot(dirs, { timeoutMs: this.config.deployTimeoutMs })
+      if (seeded) log.line(`▸ building on a copy of what runs (copied in ${(seeded.ms / 1000).toFixed(1)} s)`)
+    } catch (err) {
+      log.line(`⚠ could not copy what runs to build on (${err.message}) — building from a fresh clone`)
+    }
+  }
+
+  // The new version is in and nothing can go back to the build it replaced
+  // any more, so that goes (slots.js): one place between deploys, not two.
+  // A deploy that worked stays one that worked.
+  async _dropPreviousBuild(dirs, log) {
+    try {
+      await dropPreviousBuild(dirs)
+    } catch (err) {
+      log.line(`⚠ could not remove the previous build (${err.message}) — it takes up room until the next deploy removes it`)
+    }
   }
 
   // The build becomes source/ (slots.js) — what runs from now on, and what
@@ -432,7 +461,7 @@ export class DeployRunner {
   _swapIn(project, dirs, log) {
     const hadPrevious = swapSlots(dirs)
     this._live(project.id).checkedOut = true
-    if (hadPrevious) log.line('▸ the previous build is kept beside it, to go back to')
+    if (hadPrevious) log.line('▸ the previous build is kept beside it until this one is in')
     return hadPrevious
   }
 

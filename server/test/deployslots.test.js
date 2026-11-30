@@ -1,6 +1,6 @@
 import { test, expect, afterAll } from 'bun:test'
 import { Database } from 'bun:sqlite'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -8,7 +8,7 @@ import { migrate } from '../src/db/migrate.js'
 import { createLiveState, projectDefaults, getProjectInfo } from '../src/live/state.js'
 import { DeployRunner } from '../src/deploy/runner.js'
 import { projectDirs } from '../src/deploy/envfiles.js'
-import { swapSlots, nextSlot } from '../src/deploy/slots.js'
+import { swapSlots, nextSlot, seedNextSlot, dropPreviousBuild } from '../src/deploy/slots.js'
 import { waitUntilUp } from '../src/deploy/healthcheck.js'
 
 // A container app builds beside what runs (deploy/slots.js) and is swapped
@@ -89,7 +89,7 @@ function fakeEngine(dirs) {
   }
 }
 
-function setup(files, { gateFiles = false } = {}) {
+function setup(files, { gateFiles = false, script = 'test ! -f broken-build' } = {}) {
   const db = new Database(':memory:')
   migrate(db, migrationsDir)
   db.query("INSERT INTO users (username, password_hash, role) VALUES ('cap', 'x', 'admin')").run()
@@ -100,8 +100,8 @@ function setup(files, { gateFiles = false } = {}) {
   }
   const repo = gitRepo(files)
   db.query(`INSERT INTO projects (slug, name, owner_id, repo_full_name, git_url, branch, pm2_name, runtime, start_command, subdomain, port, deploy_script, gate_files, publish_dir, start_timeout)
-            VALUES ('shop', 'Shop', 1, '', ?, 'main', 'shop', 'container', 'bun server.js', 'shop', ?, 'test ! -f broken-build', ?, 'dist', 5)`)
-    .run(repo.dir, app.port, gateFiles ? 1 : 0)
+            VALUES ('shop', 'Shop', 1, '', ?, 'main', 'shop', 'container', 'bun server.js', 'shop', ?, ?, ?, 'dist', 5)`)
+    .run(repo.dir, app.port, script, gateFiles ? 1 : 0)
   const liveState = createLiveState()
   liveState.projects[1] = projectDefaults(null, getProjectInfo(db, 1))
   const dirs = projectDirs(config, { slug: 'shop' })
@@ -135,9 +135,9 @@ test('a container app builds beside what runs, and only a build that worked is s
   repo.commit({ 'app.txt': 'v2' }, 'v2')
   const second = await deploy()
   expect(second.status).toBe('success')
-  expect(second.log).toContain('▸ the previous build is kept beside it, to go back to')
+  expect(second.log).toContain('▸ the previous build is kept beside it until this one is in')
   expect(live()).toBe('v2')
-  expect(readFileSync(join(nextSlot(dirs), 'app.txt'), 'utf8').trim()).toBe('v1')
+  expect(readdirSync(join(dirs.source, '..')).sort()).toEqual(['shared', 'source']) // one place between deploys
 
   // the build fails: what runs, and its files, are as they were — not even restarted
   engine.calls.length = 0
@@ -149,6 +149,98 @@ test('a container app builds beside what runs, and only a build that worked is s
   expect(engine.running()).toEqual(['skeppa-app-shop:v2'])
   expect(engine.boxes.has('skeppa-app-shop-previous')).toBe(false) // dropped once v2 was up
 }, 30_000)
+
+test('a build starts from what the last one left, and a retry from what the failed one got done', async () => {
+  // built.txt is the build's own: untracked, one line more per build that saw it
+  const { repo, dirs, deploy } = setup({ 'app.txt': 'v1' }, { script: 'echo built >> built.txt; test ! -f broken-build' })
+  const builds = dir => readFileSync(join(dir, 'built.txt'), 'utf8').trim().split(/\r?\n/).length
+
+  const first = await deploy()
+  expect(first.log).not.toContain('a copy of what runs') // nothing runs yet
+  expect(builds(dirs.source)).toBe(1)
+
+  repo.commit({ 'app.txt': 'v2' }, 'v2')
+  const second = await deploy()
+  expect(second.status).toBe('success')
+  expect(second.log).toContain('▸ building on a copy of what runs')
+  expect(builds(dirs.source)).toBe(2) // not a fresh clone
+  expect(readFileSync(join(dirs.source, 'app.txt'), 'utf8').trim()).toBe('v2') // and the new commit all the same
+
+  repo.commit({ 'app.txt': 'v3' }, 'v3')
+  expect((await deploy()).status).toBe('success')
+  expect(builds(dirs.source)).toBe(3) // from the last build, not the one before it
+  expect(existsSync(nextSlot(dirs))).toBe(false) // the build it replaced is gone
+
+  repo.commit({ 'app.txt': 'v4', 'broken-build': 'x' }, 'v4, does not build')
+  expect((await deploy()).status).toBe('failed')
+  expect(builds(dirs.source)).toBe(3) // what runs was only read
+  expect(builds(nextSlot(dirs))).toBe(4)
+
+  repo.commit({ 'broken-build': null }, 'v4, fixed')
+  const retry = await deploy()
+  expect(retry.status).toBe('success')
+  expect(retry.log).not.toContain('a copy of what runs')
+  expect(builds(dirs.source)).toBe(5)
+  expect(existsSync(nextSlot(dirs))).toBe(false)
+}, 30_000)
+
+test('a project without a deploy script is copied and fetched, not cloned again each time', async () => {
+  const { repo, deploy, live } = setup({ 'app.txt': 'v1' }, { script: '' })
+  expect((await deploy()).log).toContain('cloning')
+  repo.commit({ 'app.txt': 'v2' }, 'v2')
+  const second = await deploy()
+  expect(second.status).toBe('success')
+  expect(second.log).toContain('▸ building on a copy of what runs')
+  expect(second.log).not.toContain('cloning')
+  expect(live()).toBe('v2')
+}, 30_000)
+
+test('a version put back leaves the build that failed to start as the one to build on', async () => {
+  const { repo, dirs, deploy } = setup({ 'app.txt': 'v1' }, { script: 'echo built >> built.txt' })
+  const builds = dir => readFileSync(join(dir, 'built.txt'), 'utf8').trim().split(/\r?\n/).length
+  expect((await deploy()).status).toBe('success')
+  repo.commit({ 'app.txt': 'v2' }, 'v2')
+  expect((await deploy()).status).toBe('success')
+  repo.commit({ 'app.txt': 'crash' }, 'crashes at start')
+  expect((await deploy()).status).toBe('failed')
+  expect(builds(dirs.source)).toBe(2)
+  repo.commit({ 'app.txt': 'v4' }, 'v4')
+  const row = await deploy()
+  expect(row.status).toBe('success')
+  expect(row.log).not.toContain('a copy of what runs')
+  expect(builds(dirs.source)).toBe(4)
+}, 30_000)
+
+test('a copy that fails leaves no half of one, and the deploy builds from a clone', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'skeppa-seed-'))
+  const dirs = { source: join(root, 'source') }
+  expect(await seedNextSlot(dirs)).toBe(null) // nothing runs
+  mkdirSync(dirs.source)
+  writeFileSync(join(dirs.source, 'v'), '1')
+  const broken = async (from, to) => { mkdirSync(to); writeFileSync(join(to, 'half'), ''); throw new Error('no space left') }
+  await expect(seedNextSlot(dirs, { copy: broken })).rejects.toThrow('no space left')
+  expect(existsSync(nextSlot(dirs))).toBe(false)
+  expect(await seedNextSlot(dirs)).toEqual({ ms: expect.any(Number) })
+  expect(readFileSync(join(nextSlot(dirs), 'v'), 'utf8')).toBe('1')
+  expect(await seedNextSlot(dirs)).toBe(null) // one is there: a build to carry on in
+  expect(readdirSync(root).sort()).toEqual(['source', 'source.next'])
+})
+
+test('a copy cut short is never taken for a slot, and the build replaced goes whole', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'skeppa-drop-'))
+  const dirs = { source: join(root, 'source') }
+  mkdirSync(dirs.source)
+  writeFileSync(join(dirs.source, 'v'), '2')
+  // what a panel stopped mid-copy, and one stopped mid-removal, leave behind
+  mkdirSync(`${nextSlot(dirs)}.tmp`)
+  writeFileSync(join(`${nextSlot(dirs)}.tmp`, 'half'), '')
+  mkdirSync(`${dirs.source}.old`)
+  expect(await seedNextSlot(dirs)).toEqual({ ms: expect.any(Number) })
+  expect(readdirSync(nextSlot(dirs))).toEqual(['v'])
+  await dropPreviousBuild(dirs)
+  expect(readdirSync(root)).toEqual(['source'])
+  await dropPreviousBuild(dirs) // nothing there: nothing to do
+})
 
 test('a new version that never comes up is swapped back out, and the previous one runs again', async () => {
   const { repo, engine, deploy, live, liveState } = setup({ 'app.txt': 'v1', 'dist/index.html': '<h1>v1</h1>' }, { gateFiles: true })
