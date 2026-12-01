@@ -115,8 +115,9 @@ export const syncTool = () => (process.platform !== 'win32' && Bun.which('rsync'
 // Made under another name and renamed in, so a copy that was cut short is
 // never taken for a slot — though it is as good an older copy as any to
 // sync into. Resolves to `{ ms, synced }`, or null when nothing was copied;
-// a copy that fails leaves no next slot and throws.
-export async function seedNextSlot(dirs, { copy = copyTree, sync = syncTool(), timeoutMs = 0 } = {}) {
+// a copy that fails leaves no next slot and throws. `onStart({ synced })`
+// is called when there is a copy to make, before it is made.
+export async function seedNextSlot(dirs, { copy = copyTree, sync = syncTool(), timeoutMs = 0, onStart = () => {} } = {}) {
   const next = nextSlot(dirs)
   if (!existsSync(dirs.source) || existsSync(next)) return null
   const tmp = copying(dirs)
@@ -125,9 +126,10 @@ export async function seedNextSlot(dirs, { copy = copyTree, sync = syncTool(), t
   let synced = false
   try {
     if (sync && !existsSync(tmp) && existsSync(prev)) renameSync(prev, tmp)
-    if (sync && existsSync(tmp)) {
+    synced = Boolean(sync && existsSync(tmp))
+    onStart({ synced }) // it may take a while: said before, not only after
+    if (synced) {
       await sync(dirs.source, tmp, timeoutMs)
-      synced = true
     } else {
       await rm(tmp, { recursive: true, force: true })
       await copy(dirs.source, tmp, timeoutMs)

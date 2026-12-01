@@ -438,7 +438,12 @@ export class DeployRunner {
   // clones afresh and builds everything.
   async _seedBuild(dirs, log) {
     try {
-      const seeded = await seedNextSlot(dirs, { timeoutMs: this.config.deployTimeoutMs })
+      const seeded = await seedNextSlot(dirs, {
+        timeoutMs: this.config.deployTimeoutMs,
+        onStart: ({ synced }) => log.line(synced
+          ? '▸ bringing the kept previous build up to date with what runs, to build on'
+          : '▸ copying what runs, to build on — a whole copy, which can take a while'),
+      })
       if (seeded) log.line(`▸ building on a copy of what runs (${seeded.synced ? 'brought up to date' : 'copied'} in ${(seeded.ms / 1000).toFixed(1)} s)`)
     } catch (err) {
       log.line(`⚠ could not copy what runs to build on (${err.message}) — building from a fresh clone`)

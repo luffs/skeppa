@@ -164,6 +164,8 @@ test('a build starts from what the last one left, and a retry from what the fail
   const second = await deploy()
   expect(second.status).toBe('success')
   expect(second.log).toContain('▸ building on a copy of what runs')
+  // said before the copy too: it is the slow part
+  expect(second.log).toMatch(/▸ (copying what runs|bringing the kept previous build up to date)[^]*▸ building on a copy/)
   expect(builds(dirs.source)).toBe(2) // not a fresh clone
   expect(readFileSync(join(dirs.source, 'app.txt'), 'utf8').trim()).toBe('v2') // and the new commit all the same
 
