@@ -5,7 +5,7 @@ import { projectDefaults, getProjectInfo, getRecentDeployments } from '../live/s
 import { projectDirs, syncEnvFiles, writeEcosystem, runtimeEnv, decryptedEnv, prepareBuildEnv } from './envfiles.js'
 import { syncRepo } from './git.js'
 import { stagePublish, unpublishStatic } from './publish.js'
-import { usesSlots, buildDirs, swapSlots, dropNextSlot, seedNextSlot, dropPreviousBuild } from './slots.js'
+import { usesSlots, buildDirs, swapSlots, dropNextSlot, seedNextSlot, retirePreviousBuild } from './slots.js'
 import { waitUntilUp } from './healthcheck.js'
 import { runScriptInContainer } from './sandbox.js'
 import * as realPm2 from './pm2.js'
@@ -429,7 +429,7 @@ export class DeployRunner {
       log.line('▸ no start command configured, skipping start')
     }
     await this._settle(project, dirs, log)
-    if (slotted) await this._dropPreviousBuild(dirs, log)
+    if (slotted) await this._retirePreviousBuild(dirs, log)
   }
 
   // The build starts from a copy of what runs (slots.js), so whatever the
@@ -439,20 +439,21 @@ export class DeployRunner {
   async _seedBuild(dirs, log) {
     try {
       const seeded = await seedNextSlot(dirs, { timeoutMs: this.config.deployTimeoutMs })
-      if (seeded) log.line(`▸ building on a copy of what runs (copied in ${(seeded.ms / 1000).toFixed(1)} s)`)
+      if (seeded) log.line(`▸ building on a copy of what runs (${seeded.synced ? 'brought up to date' : 'copied'} in ${(seeded.ms / 1000).toFixed(1)} s)`)
     } catch (err) {
       log.line(`⚠ could not copy what runs to build on (${err.message}) — building from a fresh clone`)
     }
   }
 
-  // The new version is in and nothing can go back to the build it replaced
-  // any more, so that goes (slots.js): one place between deploys, not two.
-  // A deploy that worked stays one that worked.
-  async _dropPreviousBuild(dirs, log) {
+  // The new version is in and nothing goes back to the build it replaced
+  // any more (slots.js): kept for the next deploy's copy to be made out of
+  // where the server has rsync, removed where it has not. A deploy that
+  // worked stays one that worked.
+  async _retirePreviousBuild(dirs, log) {
     try {
-      await dropPreviousBuild(dirs)
+      await retirePreviousBuild(dirs)
     } catch (err) {
-      log.line(`⚠ could not remove the previous build (${err.message}) — it takes up room until the next deploy removes it`)
+      log.line(`⚠ could not put the previous build away (${err.message}) — the next deploy tries again`)
     }
   }
 

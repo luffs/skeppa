@@ -51,11 +51,12 @@ export function syncEnvFiles(db, config, project, dirs = projectDirs(config, pro
   if (!project.write_env_file) {
     rmSync(join(dirs.shared, '.env'), { force: true })
     // Every working tree that may hold a copy: the one asked about, what
-    // runs, and the build kept beside it (deploy/slots.js) — a swap or a
-    // rollback would otherwise bring an old plaintext copy back.
+    // runs, and the builds kept beside it (deploy/slots.js) — a swap, a
+    // rollback or the next deploy's copy would otherwise bring an old
+    // plaintext one back.
     const live = projectDirs(config, project)
-    const kept = join(`${live.source}.next`, project.cwd ?? '')
-    for (const work of new Set([dirs.work, live.work, kept])) rmSync(join(work, '.env'), { force: true })
+    const kept = ['next', 'next.tmp', 'prev'].map(slot => join(`${live.source}.${slot}`, project.cwd ?? ''))
+    for (const work of new Set([dirs.work, live.work, ...kept])) rmSync(join(work, '.env'), { force: true })
     return envVars
   }
   mkdirSync(dirs.shared, { recursive: true })

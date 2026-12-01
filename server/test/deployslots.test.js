@@ -1,6 +1,6 @@
 import { test, expect, afterAll } from 'bun:test'
 import { Database } from 'bun:sqlite'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, existsSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, renameSync, existsSync, cpSync, utimesSync, linkSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -8,7 +8,7 @@ import { migrate } from '../src/db/migrate.js'
 import { createLiveState, projectDefaults, getProjectInfo } from '../src/live/state.js'
 import { DeployRunner } from '../src/deploy/runner.js'
 import { projectDirs } from '../src/deploy/envfiles.js'
-import { swapSlots, nextSlot, seedNextSlot, dropPreviousBuild } from '../src/deploy/slots.js'
+import { swapSlots, nextSlot, previousSlot, seedNextSlot, retirePreviousBuild, syncTool } from '../src/deploy/slots.js'
 import { waitUntilUp } from '../src/deploy/healthcheck.js'
 
 // A container app builds beside what runs (deploy/slots.js) and is swapped
@@ -137,7 +137,8 @@ test('a container app builds beside what runs, and only a build that worked is s
   expect(second.status).toBe('success')
   expect(second.log).toContain('▸ the previous build is kept beside it until this one is in')
   expect(live()).toBe('v2')
-  expect(readdirSync(join(dirs.source, '..')).sort()).toEqual(['shared', 'source']) // one place between deploys
+  // between deploys: what runs, and — where the server has rsync — the build it replaced
+  expect(readdirSync(join(dirs.source, '..')).sort()).toEqual(syncTool() ? ['shared', 'source', 'source.prev'] : ['shared', 'source'])
 
   // the build fails: what runs, and its files, are as they were — not even restarted
   engine.calls.length = 0
@@ -169,7 +170,7 @@ test('a build starts from what the last one left, and a retry from what the fail
   repo.commit({ 'app.txt': 'v3' }, 'v3')
   expect((await deploy()).status).toBe('success')
   expect(builds(dirs.source)).toBe(3) // from the last build, not the one before it
-  expect(existsSync(nextSlot(dirs))).toBe(false) // the build it replaced is gone
+  expect(existsSync(nextSlot(dirs))).toBe(false) // the build it replaced is put away
 
   repo.commit({ 'app.txt': 'v4', 'broken-build': 'x' }, 'v4, does not build')
   expect((await deploy()).status).toBe('failed')
@@ -218,9 +219,9 @@ test('a copy that fails leaves no half of one, and the deploy builds from a clon
   mkdirSync(dirs.source)
   writeFileSync(join(dirs.source, 'v'), '1')
   const broken = async (from, to) => { mkdirSync(to); writeFileSync(join(to, 'half'), ''); throw new Error('no space left') }
-  await expect(seedNextSlot(dirs, { copy: broken })).rejects.toThrow('no space left')
+  await expect(seedNextSlot(dirs, { copy: broken, sync: null })).rejects.toThrow('no space left')
   expect(existsSync(nextSlot(dirs))).toBe(false)
-  expect(await seedNextSlot(dirs)).toEqual({ ms: expect.any(Number) })
+  expect(await seedNextSlot(dirs, { sync: null })).toEqual({ ms: expect.any(Number), synced: false })
   expect(readFileSync(join(nextSlot(dirs), 'v'), 'utf8')).toBe('1')
   expect(await seedNextSlot(dirs)).toBe(null) // one is there: a build to carry on in
   expect(readdirSync(root).sort()).toEqual(['source', 'source.next'])
@@ -235,11 +236,78 @@ test('a copy cut short is never taken for a slot, and the build replaced goes wh
   mkdirSync(`${nextSlot(dirs)}.tmp`)
   writeFileSync(join(`${nextSlot(dirs)}.tmp`, 'half'), '')
   mkdirSync(`${dirs.source}.old`)
-  expect(await seedNextSlot(dirs)).toEqual({ ms: expect.any(Number) })
+  expect(await seedNextSlot(dirs, { sync: null })).toEqual({ ms: expect.any(Number), synced: false })
   expect(readdirSync(nextSlot(dirs))).toEqual(['v'])
-  await dropPreviousBuild(dirs)
+  await retirePreviousBuild(dirs, { keep: false })
   expect(readdirSync(root)).toEqual(['source'])
-  await dropPreviousBuild(dirs) // nothing there: nothing to do
+  await retirePreviousBuild(dirs, { keep: false }) // nothing there: nothing to do
+})
+
+test('with a way to sync, the build replaced is kept and the next copy is made out of it', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'skeppa-sync-'))
+  const dirs = { source: join(root, 'source') }
+  mkdirSync(dirs.source)
+  writeFileSync(join(dirs.source, 'v'), '1')
+  const calls = []
+  const sync = async (from, to) => { calls.push('sync'); rmSync(to, { recursive: true }); cpSync(from, to, { recursive: true }) }
+  const copy = async (from, to) => { calls.push('copy'); cpSync(from, to, { recursive: true }) }
+
+  // nothing kept yet: a whole copy
+  expect((await seedNextSlot(dirs, { sync, copy })).synced).toBe(false)
+  writeFileSync(join(nextSlot(dirs), 'v'), '2') // the build
+  swapSlots(dirs)
+  await retirePreviousBuild(dirs, { keep: true })
+  expect(readdirSync(root).sort()).toEqual(['source', 'source.prev'])
+  expect(readFileSync(join(previousSlot(dirs), 'v'), 'utf8')).toBe('1')
+
+  // the next one is made out of what was kept, and uses it up
+  expect((await seedNextSlot(dirs, { sync, copy })).synced).toBe(true)
+  expect(calls).toEqual(['copy', 'sync'])
+  expect(readdirSync(root).sort()).toEqual(['source', 'source.next'])
+  expect(readFileSync(join(nextSlot(dirs), 'v'), 'utf8')).toBe('2')
+
+  // a sync cut short by a restart is synced again, not copied whole
+  renameSync(nextSlot(dirs), `${nextSlot(dirs)}.tmp`)
+  expect((await seedNextSlot(dirs, { sync, copy })).synced).toBe(true)
+
+  // a kept build no deploy used (rsync came and went) does not outlive the next one
+  mkdirSync(previousSlot(dirs))
+  writeFileSync(join(previousSlot(dirs), 'stale'), '')
+  swapSlots(dirs)
+  await retirePreviousBuild(dirs, { keep: true })
+  expect(readdirSync(previousSlot(dirs))).toEqual(['v'])
+  await retirePreviousBuild(dirs, { keep: false })
+  expect(readdirSync(root)).toEqual(['source'])
+})
+
+test.skipIf(!syncTool())('rsync brings an older copy up to date: changed, new and deleted files, links kept', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'skeppa-rsync-'))
+  const dirs = { source: join(root, 'source') }
+  mkdirSync(join(dirs.source, 'dist'), { recursive: true })
+  writeFileSync(join(dirs.source, 'same'), 'same')
+  writeFileSync(join(dirs.source, 'dist', 'a.js'), 'old')
+  writeFileSync(join(dirs.source, 'gone'), 'x')
+  linkSync(join(dirs.source, 'dist', 'a.js'), join(dirs.source, 'linked.js'))
+  expect((await seedNextSlot(dirs, { sync: null })).synced).toBe(false) // cp -a: times kept
+  swapSlots(dirs)
+  await retirePreviousBuild(dirs, { keep: true })
+  // what a build does to what runs now
+  rmSync(join(dirs.source, 'gone'))
+  rmSync(join(dirs.source, 'linked.js'))
+  writeFileSync(join(dirs.source, 'dist', 'a.js'), 'new!')
+  linkSync(join(dirs.source, 'dist', 'a.js'), join(dirs.source, 'linked.js'))
+  writeFileSync(join(dirs.source, 'added'), 'y')
+  // same size, same time, other content: left alone — the rule the sync goes by
+  const kept = statSync(join(previousSlot(dirs), 'same'))
+  writeFileSync(join(previousSlot(dirs), 'same'), 'SAME')
+  utimesSync(join(previousSlot(dirs), 'same'), kept.atime, kept.mtime)
+
+  expect((await seedNextSlot(dirs)).synced).toBe(true)
+  const next = nextSlot(dirs)
+  expect(readdirSync(next).sort()).toEqual(['added', 'dist', 'linked.js', 'same'])
+  expect(readFileSync(join(next, 'dist', 'a.js'), 'utf8')).toBe('new!')
+  expect(statSync(join(next, 'linked.js')).ino).toBe(statSync(join(next, 'dist', 'a.js')).ino)
+  expect(readFileSync(join(next, 'same'), 'utf8')).toBe('SAME')
 })
 
 test('a new version that never comes up is swapped back out, and the previous one runs again', async () => {
@@ -319,12 +387,13 @@ test('turning the .env file off removes the copy kept beside what runs too', asy
   const { syncEnvFiles } = await import('../src/deploy/envfiles.js')
   const config = { appsDir: mkdtempSync(join(tmpdir(), 'skeppa-envslots-')), masterKey: 'a'.repeat(64) }
   const dirs = projectDirs(config, { slug: 'shop' })
-  for (const d of [dirs.source, nextSlot(dirs)]) { mkdirSync(d, { recursive: true }); writeFileSync(join(d, '.env'), 'SECRET=1') }
+  const places = [dirs.source, nextSlot(dirs), previousSlot(dirs), `${nextSlot(dirs)}.tmp`]
+  for (const d of places) { mkdirSync(d, { recursive: true }); writeFileSync(join(d, '.env'), 'SECRET=1') }
   const db = new Database(':memory:')
   migrate(db, migrationsDir)
   syncEnvFiles(db, config, { id: 1, slug: 'shop', cwd: null, write_env_file: 0 })
   expect(existsSync(join(dirs.source, '.env'))).toBe(false)
-  expect(existsSync(join(nextSlot(dirs), '.env'))).toBe(false)
+  for (const d of places) expect(existsSync(join(d, '.env'))).toBe(false)
 })
 
 test('swapping the two places, and back', () => {
