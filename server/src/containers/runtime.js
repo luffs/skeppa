@@ -208,6 +208,18 @@ export async function appLiveStats(engine, name) {
 // Recent container logs in the exact response shape the pm2 log routes
 // return, so one UI component fits both runtimes. A container that does not
 // exist yet reports `missing` streams instead of failing the request.
+//
+// The engine's tail counts lines of both streams together, so an app that is
+// busy on stderr would leave the Output tab empty (and the other way round).
+// More is asked for than is shown, and each stream keeps its own last lines.
+const LOG_TAIL_FACTOR = 20
+const LOG_TAIL_MAX = 20000
+const lastLines = (text, lines) => {
+  if (!text) return ''
+  const all = text.split('\n')
+  return all.length > lines ? all.slice(-lines).join('\n') : text
+}
+
 export async function appLogResponse(engine, name, lines) {
   const wrap = (text, missing = false) => ({
     path: null,
@@ -216,8 +228,8 @@ export async function appLogResponse(engine, name, lines) {
     missing,
   })
   try {
-    const { out, err } = await engine.tailLogs(name, lines)
-    return { name, lines, out: wrap(out), err: wrap(err) }
+    const { out, err } = await engine.tailLogs(name, Math.min(lines * LOG_TAIL_FACTOR, LOG_TAIL_MAX))
+    return { name, lines, out: wrap(lastLines(out, lines)), err: wrap(lastLines(err, lines)) }
   } catch (err) {
     if (err.status !== 404) throw err
     return { name, lines, out: wrap('', true), err: wrap('', true) }
