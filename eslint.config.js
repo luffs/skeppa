@@ -13,7 +13,7 @@ const bunGlobals = { ...globals.node, Bun: 'readonly', prompt: 'readonly' }
 
 export default [
   {
-    ignores: ['node_modules/**', 'web/dist/**', 'data/**'],
+    ignores: ['node_modules/**', 'web/dist/**', 'web/dist.next/**', 'data/**'],
   },
 
   js.configs.recommended,

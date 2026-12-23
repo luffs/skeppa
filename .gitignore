@@ -5,5 +5,7 @@ data/
 *.db-shm
 .env
 web/dist/
+web/dist.next/
+web/dist.builds.json
 .DS_Store
 .idea/

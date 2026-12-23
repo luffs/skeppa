@@ -1,6 +1,4 @@
 import { Hono } from 'hono'
-import { serveStatic } from 'hono/bun'
-import { existsSync } from 'node:fs'
 import { requireSession, requireAdmin } from './auth/sessions.js'
 import { authRoutes } from './routes/auth.js'
 import { projectRoutes } from './routes/projects.js'
@@ -14,6 +12,7 @@ import { accountRoutes } from './routes/account.js'
 import { proxyApiRoutes } from './routes/proxy.js'
 import { imageRoutes } from './routes/images.js'
 import { nodeRoutes, nodeJoinRoutes } from './routes/nodes.js'
+import { mountAssets, mountPage } from './lib/webfiles.js'
 
 // The WebSocket is not here: lazy-storage serves live state and deploy logs
 // at /live, mounted ahead of this app in index.js.
@@ -43,6 +42,9 @@ export function createApp({ db, config, liveState, runner, github, poller, proxy
     return app
   }
 
+  // The page's scripts and styles: no session, no database.
+  mountAssets(app, config)
+
   app.route('/api/auth', authRoutes({ db, config }))
   // An agent pairing itself: the one-time code is the credential.
   if (links) app.route('/api/nodes/join', nodeJoinRoutes({ db, links }))
@@ -67,14 +69,7 @@ export function createApp({ db, config, liveState, runner, github, poller, proxy
   if (links) app.route('/api/nodes', nodeRoutes({ db, links }))
 
   // Static SPA (prod build). In dev, Vite serves the frontend and proxies here.
-  // serveStatic handles Content-Type and rejects traversal ('..', '\', '//').
-  if (existsSync(config.webDist)) {
-    // Unknown API/WS paths must 404 as JSON, not fall through to the SPA page.
-    app.all('/api/*', c => c.json({ error: 'not found' }, 404))
-    app.all('/ws', c => c.json({ error: 'not found' }, 404))
-    app.use('*', serveStatic({ root: config.webDist }))
-    app.get('*', serveStatic({ root: config.webDist, path: 'index.html' }))
-  }
+  mountPage(app, config)
 
   return app
 }

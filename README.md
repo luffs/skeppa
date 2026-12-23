@@ -437,6 +437,11 @@ Add the panel's own repo as a project with pm2 name `skeppa` (must match `SKEPPA
 default `skeppa`). The panel detects the self-deploy and runs the pm2 reload detached after
 the deploy finalizes, so it doesn't kill its own in-flight deploy process.
 
+`bun run build` builds beside what is being served (`web/dist.next`) and then moves the files
+in, `index.html` last, keeping the previous build's assets until the next one — so a build in
+the running panel's own checkout never takes its page away. Keep that command in the deploy
+script; a bare `vite build` empties `web/dist` first.
+
 On an instance whose GitHub App cannot see the Skeppa repo (say, a work install dogfooding
 the public release), add it by its public git URL instead — updating is then two clicks:
 **↻ Check remote**, then deploy. Start commands are resolved to absolute paths when the pm2
