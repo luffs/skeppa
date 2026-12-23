@@ -115,6 +115,8 @@ test('a static project is routed to a file server on its snapshot; an app to its
   expect(docs.routes.map(r => r.handle[0].handler)).toEqual(['encode', 'headers', 'headers', 'file_server'])
   expect(docs.routes[1]).toEqual({ match: [{ path: ['*.html', '*/'] }], handle: [{ handler: 'headers', response: { set: { 'Cache-Control': ['no-cache'] } } }] })
   expect(docs.routes[2].match[0].path_regexp.pattern).toBe(HASHED_ASSET_PATTERN)
+  // only a file that is there: a 404 must not be kept for a year
+  expect(docs.routes[2].match[0].file).toEqual({ root, try_files: ['{http.request.uri.path}'] })
   expect(docs.routes[2].handle[0].response.set['Cache-Control']).toEqual(['public, max-age=31536000, immutable'])
   expect(docs.routes.at(-1).handle[0]).toEqual({ handler: 'file_server', root })
 

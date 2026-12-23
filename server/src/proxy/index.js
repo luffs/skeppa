@@ -74,14 +74,18 @@ export function staticRoot(config, slug) {
 // them: HTML is revalidated on every load (file_server sends an ETag, so
 // that is a 304, not a download) and so always points at the current build;
 // a content-hashed asset never changes under its name and is kept for a
-// year. Everything else keeps the browser's own heuristics.
+// year — only when it is there, or its 404 would be kept as long. Everything
+// else keeps the browser's own heuristics.
 const setCache = value => ({ handler: 'headers', response: { set: { 'Cache-Control': [value] } } })
 
 function fileRoutes(root) {
   return [
     { handle: [{ handler: 'encode', encodings: { zstd: {}, gzip: {} }, prefer: ['zstd', 'gzip'] }] },
     { match: [{ path: ['*.html', '*/'] }], handle: [setCache('no-cache')] },
-    { match: [{ path_regexp: { pattern: HASHED_ASSET_PATTERN } }], handle: [setCache('public, max-age=31536000, immutable')] },
+    {
+      match: [{ path_regexp: { pattern: HASHED_ASSET_PATTERN }, file: { root, try_files: ['{http.request.uri.path}'] } }],
+      handle: [setCache('public, max-age=31536000, immutable')],
+    },
     { handle: [{ handler: 'file_server', root }] },
   ]
 }
